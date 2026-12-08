@@ -1,0 +1,101 @@
+import { MessageSquare, Plus, Settings, X } from 'lucide-react';
+import type { Conversation, ProviderStatus } from '@vibeforge/shared';
+import { Logo } from './Logo';
+
+interface Props {
+  conversations: Conversation[];
+  currentId: string | null;
+  activeProvider: ProviderStatus | null;
+  open: boolean;
+  onClose: () => void;
+  onSelect: (id: string) => void;
+  onNew: () => void;
+  onOpenSettings: () => void;
+}
+
+export function Sidebar(props: Props) {
+  const { conversations, currentId, activeProvider, open } = props;
+  return (
+    <>
+      {open && (
+        <div className="fixed inset-0 z-30 bg-black/60 md:hidden" onClick={props.onClose} aria-hidden="true" />
+      )}
+      <aside
+        className={`fixed inset-y-0 left-0 z-40 flex w-72 flex-col border-r border-ink-800 bg-ink-900 transition-transform md:static md:translate-x-0 ${
+          open ? 'translate-x-0' : '-translate-x-full'
+        }`}
+        aria-label="Conversas"
+      >
+        <div className="flex items-center gap-3 px-5 pt-5 pb-4">
+          <Logo />
+          <span className="text-[17px] font-semibold tracking-tight">
+            Vibe<span className="forge-text">Forge</span>
+          </span>
+          <button
+            className="ml-auto rounded-lg p-1.5 text-ink-400 hover:bg-ink-800 hover:text-ink-100 md:hidden"
+            onClick={props.onClose}
+            aria-label="Fechar menu"
+          >
+            <X size={18} />
+          </button>
+        </div>
+
+        <div className="px-3">
+          <button
+            onClick={props.onNew}
+            className="flex w-full items-center gap-2 rounded-xl border border-ink-700 bg-ink-850 px-3.5 py-2.5 text-sm font-medium text-ink-100 transition hover:border-forge-500/60 hover:bg-ink-800"
+          >
+            <Plus size={16} className="text-forge-400" />
+            Nova conversa
+          </button>
+        </div>
+
+        <nav className="mt-4 flex-1 overflow-y-auto px-3 pb-3">
+          {conversations.length > 0 && (
+            <p className="px-2 pb-2 text-xs font-medium tracking-wide text-ink-400 uppercase">Projetos e ideias</p>
+          )}
+          <ul className="space-y-0.5">
+            {conversations.map((c) => {
+              const selected = c.id === currentId;
+              return (
+                <li key={c.id}>
+                  <button
+                    onClick={() => props.onSelect(c.id)}
+                    aria-current={selected ? 'page' : undefined}
+                    className={`flex w-full items-center gap-2.5 rounded-lg px-2.5 py-2 text-left text-sm transition ${
+                      selected ? 'bg-ink-800 text-ink-100' : 'text-ink-300 hover:bg-ink-850 hover:text-ink-100'
+                    }`}
+                  >
+                    <MessageSquare size={15} className={selected ? 'text-forge-400' : 'text-ink-600'} />
+                    <span className="truncate">{c.title}</span>
+                  </button>
+                </li>
+              );
+            })}
+          </ul>
+        </nav>
+
+        <div className="border-t border-ink-800 p-3">
+          <button
+            onClick={props.onOpenSettings}
+            className="flex w-full items-center gap-3 rounded-xl px-3 py-2.5 text-left text-sm transition hover:bg-ink-850"
+          >
+            <span
+              className={`h-2.5 w-2.5 shrink-0 rounded-full ${activeProvider ? 'bg-emerald-400 shadow-[0_0_10px] shadow-emerald-400/50' : 'bg-ink-600'}`}
+              aria-hidden="true"
+            />
+            <span className="min-w-0 flex-1">
+              <span className="block truncate text-ink-100">
+                {activeProvider ? activeProvider.label : 'Nenhuma IA conectada'}
+              </span>
+              <span className="block truncate text-xs text-ink-400">
+                {activeProvider ? activeProvider.model : 'Clique para conectar'}
+              </span>
+            </span>
+            <Settings size={16} className="text-ink-400" />
+          </button>
+        </div>
+      </aside>
+    </>
+  );
+}

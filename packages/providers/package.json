@@ -1,0 +1,21 @@
+{
+  "name": "@vibeforge/providers",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "exports": {
+    ".": "./src/index.ts"
+  },
+  "scripts": {
+    "typecheck": "tsc -p tsconfig.json"
+  },
+  "dependencies": {
+    "@ai-sdk/anthropic": "^4.0.115",
+    "@ai-sdk/google": "^4.0.133",
+    "@ai-sdk/groq": "^4.0.91",
+    "@napi-rs/keyring": "^2.1.2",
+    "@openrouter/ai-sdk-provider": "^3.1.0",
+    "@vibeforge/shared": "workspace:*",
+    "ai": "^7.1.1"
+  }
+}

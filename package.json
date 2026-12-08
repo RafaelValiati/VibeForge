@@ -1,0 +1,31 @@
+{
+  "name": "vibeforge",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Parceiro de projeto para vibe coders: conversa, orquestra IAs e economiza cota.",
+  "license": "UNLICENSED",
+  "type": "module",
+  "packageManager": "pnpm@10.28.0",
+  "engines": {
+    "node": ">=22"
+  },
+  "scripts": {
+    "dev": "pnpm --parallel --filter @vibeforge/server --filter @vibeforge/web dev",
+    "build": "pnpm -r build",
+    "start": "pnpm --filter @vibeforge/web build && pnpm --filter @vibeforge/server start",
+    "test": "vitest run",
+    "typecheck": "pnpm -r typecheck",
+    "db:generate": "pnpm --filter @vibeforge/db generate"
+  },
+  "devDependencies": {
+    "@types/node": "^26.6.11",
+    "typescript": "^7.0.2",
+    "vitest": "^5.1.2"
+  },
+  "pnpm": {
+    "onlyBuiltDependencies": [
+      "esbuild",
+      "@napi-rs/keyring"
+    ]
+  }
+}

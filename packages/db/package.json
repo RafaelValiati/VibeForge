@@ -1,0 +1,21 @@
+{
+  "name": "@vibeforge/db",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "exports": {
+    ".": "./src/index.ts"
+  },
+  "scripts": {
+    "generate": "drizzle-kit generate",
+    "typecheck": "tsc -p tsconfig.json"
+  },
+  "dependencies": {
+    "@vibeforge/shared": "workspace:*",
+    "drizzle-orm": "^0.45.4",
+    "@libsql/client": "^0.18.0"
+  },
+  "devDependencies": {
+    "drizzle-kit": "^0.31.11"
+  }
+}
