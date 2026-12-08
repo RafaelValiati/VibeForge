@@ -11,6 +11,8 @@ export interface ServerConfig {
   sessionFile: string;
   /** Interface já compilada (apps/web/dist). */
   webDist: string;
+  /** Pasta vazia onde o agente local roda no modo conversa. */
+  agentCwd: string;
 }
 
 export function loadConfig(env: NodeJS.ProcessEnv = process.env): ServerConfig {
@@ -25,6 +27,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): ServerConfig {
     port,
     dbFile: join(home, 'state.sqlite'),
     sessionFile: join(home, 'session.json'),
+    agentCwd: join(home, 'agente'),
     webDist: resolve(here, '..', '..', 'web', 'dist'),
   };
 }

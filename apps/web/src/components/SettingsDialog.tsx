@@ -1,6 +1,6 @@
 import { Activity, Brain, Check, ExternalLink, KeyRound, Palette, RefreshCw, Sparkles, X, Zap } from 'lucide-react';
 import { useEffect, useRef, useState } from 'react';
-import type { ProviderId, ProviderStatus, SettingsSnapshot } from '@vibeforge/shared';
+import { LOCAL_AGENT_MODELS, type ProviderId, type ProviderStatus, type SettingsSnapshot } from '@vibeforge/shared';
 import { api } from '../api';
 
 interface Props {
@@ -62,14 +62,143 @@ export function SettingsDialog({ settings, onClose, onSaved }: Props) {
                 {p.paid && (
                   <span className="rounded-md border border-forge-500/40 px-1.5 py-px text-[11px] text-forge-300">pago</span>
                 )}
+                {p.kind === 'local' && (
+                  <span className="rounded-md border border-steel-600 px-1.5 py-px text-[11px] text-steel-300">no PC</span>
+                )}
               </span>
               {p.ready && <HealthDot provider={p} />}
             </button>
           ))}
         </div>
-        {provider && <ProviderForm key={provider.id} provider={provider} onSaved={onSaved} />}
+        {provider &&
+          (provider.kind === 'local' ? (
+            <LocalAgentForm key={provider.id} provider={provider} onSaved={onSaved} />
+          ) : (
+            <ProviderForm key={provider.id} provider={provider} onSaved={onSaved} />
+          ))}
       </div>
     </dialog>
+  );
+}
+
+/**
+ * Agente já instalado no computador. Não existe campo de chave aqui de propósito:
+ * quem faz login é o usuário, no próprio programa, e o VibeForge nunca vê essas credenciais.
+ */
+function LocalAgentForm({ provider, onSaved }: { provider: ProviderStatus; onSaved: (s: SettingsSnapshot) => void }) {
+  const [model, setModel] = useState(provider.model ?? 'sonnet');
+  const [busy, setBusy] = useState(false);
+  const [status, setStatus] = useState<{ kind: 'ok' | 'error'; text: string } | null>(null);
+  const installed = provider.local?.installed ?? false;
+
+  const act = async (fn: () => Promise<SettingsSnapshot>, okText: string) => {
+    setBusy(true);
+    setStatus(null);
+    try {
+      onSaved(await fn());
+      setStatus({ kind: 'ok', text: okText });
+    } catch (e) {
+      setStatus({ kind: 'error', text: (e as Error).message });
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  return (
+    <form
+      className="space-y-4"
+      onSubmit={(e) => {
+        e.preventDefault();
+        void act(() => api.saveProvider(provider.id, { enabled: true, model }), 'Agente local conectado.');
+      }}
+    >
+      <div className="rounded-xl border border-ink-800 bg-ink-850 p-3.5 text-sm">
+        <p className="text-ink-300">
+          Usa o Claude Code instalado neste computador, com o login que você já fez nele. Não precisa de chave de API: o
+          uso entra na assinatura em que você entrou no programa, e o VibeForge nunca vê a sua senha nem o seu login.
+        </p>
+      </div>
+
+      <div className="flex flex-wrap items-center gap-3 text-sm">
+        {installed ? (
+          <span className="inline-flex items-center gap-1.5 text-emerald-300">
+            <Activity size={14} /> Encontrado{provider.local?.version ? `: ${provider.local.version}` : ''}
+          </span>
+        ) : (
+          <span className="text-red-300">{provider.local?.problem ?? 'Programa não encontrado.'}</span>
+        )}
+        <button
+          type="button"
+          disabled={busy}
+          onClick={() => void act(() => api.checkProvider(provider.id), 'Verificado.')}
+          className="inline-flex items-center gap-1.5 text-xs text-forge-400 hover:text-forge-300 disabled:opacity-50"
+        >
+          <RefreshCw size={12} /> Procurar de novo
+        </button>
+      </div>
+
+      {!installed && (
+        <ol className="list-inside list-decimal space-y-1.5 rounded-xl border border-ink-800 bg-ink-950 p-3.5 text-sm text-ink-300">
+          <li>
+            Instale o Claude Code pelo{' '}
+            <a href={provider.keyUrl} target="_blank" rel="noreferrer noopener" className="text-forge-400 hover:text-forge-300">
+              site da Anthropic
+            </a>
+            .
+          </li>
+          <li>
+            No terminal, rode <code className="rounded bg-ink-800 px-1.5 py-0.5 font-mono text-xs">claude login</code> e entre
+            com a sua conta.
+          </li>
+          <li>Volte aqui e clique em “Procurar de novo”.</li>
+        </ol>
+      )}
+
+      <div>
+        <label htmlFor="local-model" className="mb-1.5 block text-sm font-medium">
+          Modelo
+        </label>
+        <select
+          id="local-model"
+          value={model}
+          onChange={(e) => setModel(e.target.value)}
+          className="w-full rounded-xl border border-ink-700 bg-ink-950 px-3 py-2.5 text-sm focus:border-forge-500/60 focus:outline-none"
+        >
+          {LOCAL_AGENT_MODELS.map((alias) => (
+            <option key={alias} value={alias}>
+              {alias}
+            </option>
+          ))}
+        </select>
+        <p className="mt-1.5 text-xs text-ink-400">{provider.modelHint}. Vale o que o seu plano já dá direito.</p>
+      </div>
+
+      {status && (
+        <p role="status" className={`text-sm ${status.kind === 'ok' ? 'text-emerald-400' : 'text-red-300'}`}>
+          {status.text}
+        </p>
+      )}
+
+      <div className="flex flex-wrap gap-2 pt-1">
+        <button
+          type="submit"
+          disabled={busy || !installed}
+          className="forge-gradient rounded-xl px-4 py-2.5 text-sm font-medium text-ink-950 transition hover:brightness-110 disabled:opacity-50"
+        >
+          {provider.ready ? 'Salvar alterações' : 'Conectar'}
+        </button>
+        {provider.enabled && (
+          <button
+            type="button"
+            disabled={busy}
+            onClick={() => void act(() => api.saveProvider(provider.id, { enabled: false, model }), 'Agente local desativado.')}
+            className="rounded-xl border border-ink-700 px-4 py-2.5 text-sm text-ink-300 transition hover:border-ink-600 hover:text-ink-100 disabled:opacity-50"
+          >
+            Desativar
+          </button>
+        )}
+      </div>
+    </form>
   );
 }
 

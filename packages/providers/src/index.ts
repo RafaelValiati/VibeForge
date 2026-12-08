@@ -1,2 +1,3 @@
 export * from './models.js';
 export * from './secrets.js';
+export * from './local-agent.js';

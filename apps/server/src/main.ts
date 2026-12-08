@@ -7,6 +7,7 @@ import { newToken } from './security.js';
 
 const config = loadConfig();
 mkdirSync(config.home, { recursive: true });
+mkdirSync(config.agentCwd, { recursive: true });
 
 const store = await Store.open(config.dbFile);
 const token = newToken();
@@ -16,6 +17,7 @@ const app = await buildApp({
   token,
   port: config.port,
   webDist: config.webDist,
+  localAgentCwd: config.agentCwd,
   logger: true,
 });
 

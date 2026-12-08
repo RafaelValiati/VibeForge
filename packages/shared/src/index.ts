@@ -1,7 +1,7 @@
 import { z } from 'zod';
 
-/** Provedores de modelo suportados na etapa 1. */
-export const PROVIDER_IDS = ['gemini', 'groq', 'openrouter', 'claude', 'openai', 'v0'] as const;
+/** IAs que o VibeForge sabe usar: por chave de API, ou por um agente já instalado no computador. */
+export const PROVIDER_IDS = ['gemini', 'groq', 'openrouter', 'claude', 'openai', 'v0', 'claude-code'] as const;
 export type ProviderId = (typeof PROVIDER_IDS)[number];
 export const providerIdSchema = z.enum(PROVIDER_IDS);
 
@@ -11,46 +11,78 @@ export interface ProviderInfo {
   modelHint: string;
   /** Cobrado por uso desde a primeira chamada: exige confirmação explícita para ativar. */
   paid: boolean;
+  /**
+   * 'api': o VibeForge chama o provedor com uma chave de API.
+   * 'local': o VibeForge executa um programa já instalado no computador, que cuida do próprio login.
+   *          O VibeForge nunca lê, guarda nem repassa as credenciais desse programa.
+   */
+  kind: 'api' | 'local';
+}
+
+/** Estado de um agente instalado no computador. */
+export interface LocalAgentStatus {
+  installed: boolean;
+  version: string | null;
+  /** Por que não dá para usar agora, em linguagem simples. */
+  problem: string | null;
 }
 
 export const PROVIDER_INFO: Record<ProviderId, ProviderInfo> = {
   gemini: {
+    kind: 'api',
     label: 'Google Gemini',
     keyUrl: 'https://aistudio.google.com/apikey',
     modelHint: 'ID de um modelo do seu plano, conforme o catálogo do Google AI Studio',
     paid: false,
   },
   groq: {
+    kind: 'api',
     label: 'Groq',
     keyUrl: 'https://console.groq.com/keys',
     modelHint: 'ID de um modelo listado em console.groq.com/docs/models',
     paid: false,
   },
   openrouter: {
+    kind: 'api',
     label: 'OpenRouter',
     keyUrl: 'https://openrouter.ai/keys',
     modelHint: 'openrouter/free usa só modelos gratuitos',
     paid: false,
   },
   claude: {
+    kind: 'api',
     label: 'Claude (Anthropic)',
     keyUrl: 'https://platform.claude.com/',
     modelHint: 'ID de um modelo Claude, por exemplo claude-sonnet-5-5 (lista em docs.claude.com)',
     paid: true,
   },
   openai: {
+    kind: 'api',
     label: 'OpenAI (GPT)',
     keyUrl: 'https://platform.openai.com/api-keys',
     modelHint: 'ID de um modelo da sua conta, listado em platform.openai.com/docs/models',
     paid: true,
   },
   v0: {
+    kind: 'api',
     label: 'Vercel v0',
     keyUrl: 'https://v0.dev/chat/settings/keys',
     modelHint: 'Especialista em interfaces React, por exemplo v0-1.5-md',
     paid: true,
   },
+  'claude-code': {
+    kind: 'local',
+    label: 'Agente local',
+    keyUrl: 'https://code.claude.com/docs/en/quickstart',
+    modelHint: "Apelido do modelo: sonnet, opus ou fable",
+    // Não cobra por uso: quem paga é a assinatura em que você fez login no programa.
+    paid: false,
+  },
 };
+
+/** Executa o Claude Code instalado no computador, com o login que você já fez nele. */
+export const LOCAL_AGENT_ID = 'claude-code' satisfies ProviderId;
+export const LOCAL_AGENT_MODELS = ['sonnet', 'opus', 'fable'] as const;
 
 export type MessageRole = 'user' | 'assistant';
 
@@ -121,8 +153,10 @@ export interface ProviderStatus extends ProviderInfo {
   enabled: boolean;
   model: string | null;
   hasKey: boolean;
-  /** Habilitado e com chave: pode receber mensagens. */
+  /** Habilitado e pronto (com chave, ou com o programa local instalado): pode receber mensagens. */
   ready: boolean;
+  /** Só para provedores locais. */
+  local: LocalAgentStatus | null;
   profile: ModelProfile | null;
   health: ModelHealth | null;
   stats: ModelStats | null;

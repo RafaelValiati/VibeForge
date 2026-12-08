@@ -1,5 +1,15 @@
 # Registro de mudanças
 
+## 0.5.0 — Agente local: o Claude Code da sua máquina
+
+- **Novo tipo de IA: agente local.** O VibeForge executa o Claude Code já instalado no computador, com o login que o usuário fez nele. Sem chave de API e sem cobrança nova: o uso entra na assinatura dele.
+- Detecção automática do programa (busca no PATH, lê a versão), com instruções na tela quando não está instalado ou não está logado.
+- Entra no time como **Inteligente**, nunca como Rápido: é um agente deliberado, e o teste rápido dele só mede a detecção, não a velocidade de resposta.
+- Mensagens de erro em português para os casos comuns: não instalado, login expirado e limite de uso da assinatura. Limite de uso aciona a troca automática para outra IA, como já acontecia com as de API.
+- Uma execução por vez, para manter o uso individual e comum da assinatura.
+- O VibeForge executa o binário sem modificar, não remove nenhum método de autenticação dele e nunca lê, guarda ou repassa credenciais.
+- 98 testes automatizados.
+
 ## 0.4.0 — Interface da forja
 
 - **Malho, o ferreiro:** mascote original em SVG. Aparece na bigorna na tela inicial, é o avatar das respostas e **martela com faíscas** enquanto a IA responde (sem animação para quem prefere movimento reduzido).

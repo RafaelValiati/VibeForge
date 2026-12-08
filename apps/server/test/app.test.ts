@@ -8,6 +8,7 @@ import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { Store } from '@vibeforge/db';
 import { MemorySecretStore } from '@vibeforge/providers';
 import type { ChatStreamEvent } from '@vibeforge/shared';
+import type { LocalAgentAdapter } from '@vibeforge/providers';
 import { buildApp } from '../src/app.js';
 
 const PORT = 4317;
@@ -50,6 +51,8 @@ let secrets: MemorySecretStore;
 let app: FastifyInstance;
 let model: MockLanguageModelV4;
 let models: Record<string, MockLanguageModelV4>;
+let localAgent: LocalAgentAdapter;
+let localCalls: Array<{ model: string; system: string; turns: number }>;
 
 beforeEach(async () => {
   dir = mkdtempSync(join(tmpdir(), 'vibeforge-server-'));
@@ -57,10 +60,19 @@ beforeEach(async () => {
   secrets = new MemorySecretStore();
   model = streamingModel(['Oi! ', 'Vamos ', 'construir.']);
   models = {};
+  localCalls = [];
+  localAgent = {
+    detect: async () => ({ installed: true, version: '2.1.339 (Claude Code)', problem: null }),
+    stream: async function* (options) {
+      localCalls.push({ model: options.model, system: options.system, turns: options.history.length });
+      yield 'resposta ';
+      yield 'do agente local';
+    },
+  };
   const web = join(dir, 'web');
   mkdirSync(web);
   writeFileSync(join(web, 'index.html'), '<meta name="vibeforge-token" content="__VIBEFORGE_TOKEN__"><div id="root"></div>');
-  app = await buildApp({ store, secrets, token: TOKEN, port: PORT, webDist: web, modelFactory: (c) => models[c.provider] ?? model });
+  app = await buildApp({ store, secrets, token: TOKEN, port: PORT, webDist: web, modelFactory: (c) => models[c.provider] ?? model, localAgent });
 });
 
 afterEach(async () => {
@@ -399,5 +411,77 @@ describe('time automático', () => {
     const events = await say(conv.id, 'Cria uma tela de login em React com Tailwind');
     expect(events.find((e) => e.type === 'route')).toMatchObject({ tier: 'frontend', provider: 'v0' });
     expect(textOf(events)).toBe('<Login />');
+  });
+});
+
+describe('agente local (Claude Code no computador)', () => {
+  const settings = async () => (await app.inject({ url: '/api/settings', headers: auth })).json();
+
+  async function connectLocal(model = 'sonnet') {
+    return app.inject({ method: 'PUT', url: '/api/providers/claude-code', headers: auth, payload: { enabled: true, model } });
+  }
+
+  it('conecta sem chave de API e sem aviso de cobrança', async () => {
+    const res = await connectLocal();
+    expect(res.statusCode).toBe(200);
+    const local = res.json().providers.find((p: { id: string }) => p.id === 'claude-code');
+    expect(local).toMatchObject({ kind: 'local', paid: false, hasKey: false, ready: true });
+    expect(local.local).toMatchObject({ installed: true, problem: null });
+    // Nenhuma credencial foi pedida nem guardada.
+    expect(await secrets.get('claude-code')).toBeNull();
+  });
+
+  it('recusa um modelo que não existe no programa', async () => {
+    const res = await connectLocal('gpt-5');
+    expect(res.statusCode).toBe(400);
+    expect(res.json().error).toMatch(/sonnet/);
+  });
+
+  it('vira o inteligente e responde pelo programa local', async () => {
+    await connectGemini();
+    await connectLocal();
+    expect((await settings()).routing).toMatchObject({ fast: 'gemini', smart: 'claude-code' });
+
+    const conv = await newConversation();
+    const events = await say(conv.id, 'Planeja a arquitetura do meu app de delivery');
+    expect(textOf(events)).toBe('resposta do agente local');
+    expect(events.find((e) => e.type === 'route')).toMatchObject({ tier: 'smart', provider: 'claude-code' });
+    expect(localCalls[0]).toMatchObject({ model: 'sonnet' });
+    expect(localCalls[0]?.system).toContain('VibeForge');
+  });
+
+  it('quando o programa não está instalado, não entra no time e explica por quê', async () => {
+    localAgent.detect = async () => ({ installed: false, version: null, problem: 'O Claude Code não foi encontrado neste computador.' });
+    await connectLocal();
+    const snap = await settings();
+    const local = snap.providers.find((p: { id: string }) => p.id === 'claude-code');
+    expect(local).toMatchObject({ ready: false });
+    expect(local.local.problem).toMatch(/não foi encontrado/i);
+    expect(snap.routing.smart).toBeNull();
+  });
+
+  it('se o login expirou, avisa e passa a vez para outra IA', async () => {
+    await connectGemini();
+    await connectLocal();
+    localAgent.stream = async function* () {
+      throw Object.assign(new Error('Authentication error'), { friendly: 'O Claude Code não está logado. Abra o terminal, rode: claude login, e tente de novo.' });
+    };
+    const conv = await newConversation();
+    const events = await say(conv.id, 'Planeja a arquitetura do meu app');
+    // Cai para a IA de API configurada, em vez de simplesmente falhar.
+    expect(events.filter((e) => e.type === 'route').map((e) => (e as { provider: string }).provider)).toEqual([
+      'claude-code',
+      'gemini',
+    ]);
+    expect(events.some((e) => e.type === 'notice')).toBe(true);
+  });
+
+  it('o teste rápido só confere o programa, sem gastar a assinatura', async () => {
+    await connectLocal();
+    const res = await app.inject({ method: 'POST', url: '/api/providers/claude-code/check', headers: auth });
+    expect(res.statusCode).toBe(200);
+    const local = res.json().providers.find((p: { id: string }) => p.id === 'claude-code');
+    expect(local.health).toMatchObject({ ok: true });
+    expect(localCalls).toHaveLength(0);
   });
 });

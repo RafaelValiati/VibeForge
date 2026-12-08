@@ -30,6 +30,9 @@ export function createLanguageModel({ provider, model, apiKey }: ModelConfig): L
       return createOpenAI({ apiKey })(model);
     case 'v0':
       return createVercel({ apiKey })(model);
+    case 'claude-code':
+      // Agente local: roda por processo, não por chave de API. Veja local-agent.ts.
+      throw new Error('O agente local não usa chave de API.');
   }
 }
 

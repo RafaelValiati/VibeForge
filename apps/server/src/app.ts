@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto';
+import { tmpdir } from 'node:os';
 import { existsSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import fastifyStatic from '@fastify/static';
@@ -18,12 +19,16 @@ import { LOCAL_ACTOR, type Store } from '@vibeforge/db';
 import {
   checkModel,
   createLanguageModel,
+  createLocalAgentAdapter,
+  describeLocalAgentError,
   describeProviderError,
   streamChat,
+  type LocalAgentAdapter,
   type ModelConfig,
   type SecretStore,
 } from '@vibeforge/providers';
 import {
+  LOCAL_AGENT_MODELS,
   PROVIDER_IDS,
   PROVIDER_INFO,
   TOKEN_HEADER,
@@ -35,6 +40,7 @@ import {
   sendMessageSchema,
   type ChatMessage,
   type ChatStreamEvent,
+  type LocalAgentStatus,
   type ProviderId,
   type ProviderStatus,
   type RoutingMode,
@@ -59,12 +65,32 @@ export interface AppOptions {
   webDist?: string;
   /** Permite trocar a criação do modelo nos testes. */
   modelFactory?: (config: ModelConfig) => LanguageModel;
+  /** Agente instalado no computador. Trocável nos testes. */
+  localAgent?: LocalAgentAdapter;
+  /** Pasta vazia onde o agente local roda no modo conversa. */
+  localAgentCwd?: string;
   logger?: boolean;
 }
 
 export async function buildApp(options: AppOptions): Promise<FastifyInstance> {
   const { store, secrets, token } = options;
   const makeModel = options.modelFactory ?? createLanguageModel;
+  const localAgent = options.localAgent ?? createLocalAgentAdapter(options.localAgentCwd ?? tmpdir());
+
+  // A detecção abre um processo, então o resultado vale por um tempo curto.
+  let localCache: { status: LocalAgentStatus; at: number } | null = null;
+  const localStatus = async (force = false): Promise<LocalAgentStatus> => {
+    if (!force && localCache && Date.now() - localCache.at < 30_000) return localCache.status;
+    const status = await localAgent.detect().catch(
+      (): LocalAgentStatus => ({ installed: false, version: null, problem: 'Não foi possível verificar o programa local.' }),
+    );
+    localCache = { status, at: Date.now() };
+    return status;
+  };
+
+  // O agente local usa a assinatura do usuário: uma execução por vez, como alguém usando no terminal.
+  let localQueue: Promise<unknown> = Promise.resolve();
+  const describeAnyError = (error: unknown) => describeLocalAgentError(error) ?? describeProviderError(error);
   const hosts = allowedHosts(options.port);
   const app = Fastify({ logger: options.logger ?? false, bodyLimit: 256 * 1024 });
   const cooldowns = new CooldownTracker();
@@ -106,16 +132,21 @@ export async function buildApp(options: AppOptions): Promise<FastifyInstance> {
       PROVIDER_IDS.map(async (id) => {
         const row = rows.find((r) => r.provider === id);
         const enabled = row?.enabled ?? false;
-        const hasKey = Boolean(await secrets.get(id).catch(() => null));
+        const info = PROVIDER_INFO[id];
+        const local = info.kind === 'local' ? await localStatus() : null;
+        // Provedor de API precisa de chave; agente local precisa do programa instalado.
+        const hasKey = info.kind === 'local' ? false : Boolean(await secrets.get(id).catch(() => null));
+        const usable = info.kind === 'local' ? Boolean(local?.installed) : hasKey;
         const model = row?.model ?? null;
         const health = healthMap.get(id);
         return {
           id,
-          ...PROVIDER_INFO[id],
+          ...info,
           enabled,
           model,
           hasKey,
-          ready: enabled && hasKey,
+          local,
+          ready: enabled && usable,
           profile: model ? profileFor(id, model) : null,
           // Só vale o teste feito com o modelo configurado agora.
           health: health && health.model === model ? health : null,
@@ -137,7 +168,16 @@ export async function buildApp(options: AppOptions): Promise<FastifyInstance> {
     let teamNotes: string[];
     if (current.auto) {
       const team = assembleTeam(
-        ready.map((p) => ({ id: p.id, label: p.label, model: p.model!, paid: p.paid, profile: p.profile!, health: p.health, stats: p.stats })),
+        ready.map((p) => ({
+          id: p.id,
+          label: p.label,
+          model: p.model!,
+          paid: p.paid,
+          localAgent: p.kind === 'local',
+          profile: p.profile!,
+          health: p.health,
+          stats: p.stats,
+        })),
       );
       routing = { ...team.routing, auto: true };
       teamNotes = team.notes;
@@ -159,6 +199,14 @@ export async function buildApp(options: AppOptions): Promise<FastifyInstance> {
     const body = providerSettingsSchema.safeParse(request.body);
     if (!id.success || !body.success) return reply.code(400).send({ error: 'Dados inválidos.' });
     const { apiKey, enabled, model, paidAcknowledged } = body.data;
+    if (PROVIDER_INFO[id.data].kind === 'local') {
+      // Sem chave e sem aviso de cobrança: quem autentica e paga é a assinatura do próprio programa.
+      if (!LOCAL_AGENT_MODELS.includes(model as (typeof LOCAL_AGENT_MODELS)[number])) {
+        return reply.code(400).send({ error: `Escolha um modelo: ${LOCAL_AGENT_MODELS.join(', ')}.` });
+      }
+      await store.saveProviderSettings(LOCAL_ACTOR, { provider: id.data, enabled, model });
+      return settingsSnapshot();
+    }
     if (enabled && PROVIDER_INFO[id.data].paid && paidAcknowledged !== true) {
       return reply.code(400).send({
         error: `${PROVIDER_INFO[id.data].label} é cobrado por uso. Confirme que entende a cobrança antes de ativar.`,
@@ -199,6 +247,20 @@ export async function buildApp(options: AppOptions): Promise<FastifyInstance> {
     const id = providerIdSchema.safeParse(request.params.id);
     if (!id.success) return reply.code(400).send({ error: 'Dados inválidos.' });
     const row = (await store.listProviderSettings(LOCAL_ACTOR)).find((r) => r.provider === id.data);
+    if (PROVIDER_INFO[id.data].kind === 'local') {
+      const started = Date.now();
+      const status = await localStatus(true);
+      if (row?.enabled) {
+        await store.saveHealth(LOCAL_ACTOR, id.data, {
+          model: row.model,
+          ok: status.installed,
+          latencyMs: Date.now() - started,
+          error: status.problem,
+          checkedAt: Date.now(),
+        });
+      }
+      return settingsSnapshot();
+    }
     const apiKey = await secrets.get(id.data).catch(() => null);
     if (!row?.enabled || !apiKey) return reply.code(409).send({ error: 'Conecte esta IA antes de testar.' });
     const result = await checkModel(makeModel({ provider: id.data, model: row.model, apiKey }));
@@ -286,8 +348,26 @@ export async function buildApp(options: AppOptions): Promise<FastifyInstance> {
         systemPrompt: SYSTEM_PROMPT,
         signal: abort.signal,
         cooldowns,
-        describeError: describeProviderError,
+        describeError: describeAnyError,
         stream: async function* (candidate, req) {
+          if (PROVIDER_INFO[candidate.provider].kind === 'local') {
+            // Espera a vez: uma execução por vez na assinatura do usuário.
+            const turn = localQueue.catch(() => undefined);
+            let release = () => {};
+            localQueue = new Promise<void>((resolve) => (release = resolve));
+            await turn;
+            try {
+              yield* localAgent.stream({
+                model: candidate.model,
+                system: req.system,
+                history: turns,
+                signal: req.signal,
+              });
+            } finally {
+              release();
+            }
+            return;
+          }
           const apiKey = await secrets.get(candidate.provider);
           if (!apiKey) throw Object.assign(new Error('sem chave'), { statusCode: 401 });
           const model = makeModel({ provider: candidate.provider, model: candidate.model, apiKey });
@@ -332,7 +412,7 @@ export async function buildApp(options: AppOptions): Promise<FastifyInstance> {
       send({ type: 'done', message });
     } catch (error) {
       app.log.warn('falha ao obter resposta dos provedores');
-      if (!abort.signal.aborted) send({ type: 'error', message: describeProviderError(error) });
+      if (!abort.signal.aborted) send({ type: 'error', message: describeAnyError(error) });
     } finally {
       reply.raw.end();
     }
