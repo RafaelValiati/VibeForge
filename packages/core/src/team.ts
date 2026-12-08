@@ -1,0 +1,146 @@
+import type { ModelHealth, ModelProfile, ModelStats, ProviderId, RoutingSettings } from '@vibeforge/shared';
+
+/**
+ * Perfis por família de modelo, reconhecidos pelo ID. Ordem importa: a primeira regra que casar vence.
+ * É uma estimativa inicial; o histórico real e o teste de velocidade ajustam a escolha.
+ */
+const PROFILE_RULES: Array<{ test: (provider: ProviderId, model: string) => boolean; profile: ModelProfile }> = [
+  {
+    test: (p, m) => p === 'v0' || /^v0-/.test(m),
+    profile: { family: 'Vercel v0', strength: 4, speed: 3, skills: ['frontend', 'code'] },
+  },
+  { test: (_, m) => /opus/.test(m), profile: { family: 'Claude Opus', strength: 5, speed: 2, skills: ['planning', 'code', 'chat'] } },
+  { test: (_, m) => /sonnet/.test(m), profile: { family: 'Claude Sonnet', strength: 5, speed: 3, skills: ['planning', 'code', 'chat'] } },
+  { test: (_, m) => /haiku/.test(m), profile: { family: 'Claude Haiku', strength: 3, speed: 5, skills: ['chat', 'code'] } },
+  {
+    test: (_, m) => /(gpt|o\d).*(mini|nano)/.test(m),
+    profile: { family: 'GPT compacto', strength: 3, speed: 5, skills: ['chat', 'code'] },
+  },
+  {
+    test: (_, m) => /(^|\/)(gpt-?[4-9]|o[1-9])/.test(m) && !/gpt-oss/.test(m),
+    profile: { family: 'GPT', strength: 5, speed: 3, skills: ['planning', 'code', 'chat'] },
+  },
+  { test: (_, m) => /gemini.*pro/.test(m), profile: { family: 'Gemini Pro', strength: 5, speed: 3, skills: ['planning', 'code', 'chat'] } },
+  { test: (_, m) => /gemini.*(flash|lite)/.test(m), profile: { family: 'Gemini Flash', strength: 3, speed: 5, skills: ['chat', 'code'] } },
+  { test: (_, m) => /coder|codestral|devstral/.test(m), profile: { family: 'modelo de código', strength: 4, speed: 4, skills: ['code'] } },
+  {
+    test: (_, m) => /(70b|72b|120b|235b|405b|480b|maverick|kimi|deepseek|qwen3|large)/.test(m),
+    profile: { family: 'modelo aberto grande', strength: 4, speed: 4, skills: ['chat', 'code'] },
+  },
+  {
+    test: (_, m) => /(\b|-)(1b|3b|7b|8b|9b|12b|20b)(\b|-)|instant|small|mini|gemma|scout/.test(m),
+    profile: { family: 'modelo aberto leve', strength: 2, speed: 5, skills: ['chat'] },
+  },
+  { test: (_, m) => m === 'openrouter/free', profile: { family: 'roteador gratuito', strength: 3, speed: 3, skills: ['chat'] } },
+];
+
+const PROVIDER_DEFAULT: Record<ProviderId, ModelProfile> = {
+  claude: { family: 'Claude', strength: 5, speed: 3, skills: ['planning', 'code', 'chat'] },
+  openai: { family: 'GPT', strength: 4, speed: 3, skills: ['planning', 'code', 'chat'] },
+  gemini: { family: 'Gemini', strength: 3, speed: 4, skills: ['chat', 'code'] },
+  groq: { family: 'modelo no Groq', strength: 3, speed: 5, skills: ['chat'] },
+  openrouter: { family: 'modelo no OpenRouter', strength: 3, speed: 3, skills: ['chat'] },
+  v0: { family: 'Vercel v0', strength: 4, speed: 3, skills: ['frontend', 'code'] },
+};
+
+export function profileFor(provider: ProviderId, model: string): ModelProfile {
+  const id = model.toLowerCase();
+  return PROFILE_RULES.find((r) => r.test(provider, id))?.profile ?? PROVIDER_DEFAULT[provider];
+}
+
+/** Converte o tempo medido no teste em nota de velocidade (1 a 5). */
+export function speedFromLatency(ms: number): number {
+  if (ms < 800) return 5;
+  if (ms < 1500) return 4;
+  if (ms < 3000) return 3;
+  if (ms < 6000) return 2;
+  return 1;
+}
+
+export interface TeamMember {
+  id: ProviderId;
+  label: string;
+  model: string;
+  paid: boolean;
+  profile: ModelProfile;
+  health: ModelHealth | null;
+  stats: ModelStats | null;
+}
+
+/** Nota de qualidade: força do perfil, descontada quando o histórico mostra falhas ou respostas refeitas. */
+export function qualityOf(member: TeamMember): number {
+  let quality = member.profile.strength;
+  const s = member.stats;
+  if (s && s.answers >= 5) {
+    const total = s.answers + s.failures;
+    quality -= 2 * (s.redone / s.answers) + 2 * (s.failures / Math.max(1, total));
+  }
+  return quality;
+}
+
+export function speedOf(member: TeamMember): number {
+  if (member.health?.ok && member.health.model === member.model) return speedFromLatency(member.health.latencyMs);
+  if (member.stats?.avgFirstTokenMs) return speedFromLatency(member.stats.avgFirstTokenMs);
+  return member.profile.speed;
+}
+
+export interface AssembledTeam {
+  routing: Omit<RoutingSettings, 'auto'>;
+  notes: string[];
+}
+
+/**
+ * Monta o time a partir das IAs prontas do usuário:
+ * - Inteligente: a mais forte (descontando histórico ruim), especialistas de fora.
+ * - Rápido: a mais veloz entre as gratuitas; se não houver gratuita, uma paga claramente mais veloz que o inteligente.
+ * - Especialista em interface: um modelo com essa habilidade (ex.: v0), quando existir.
+ * Modelos que falharam no teste rápido ficam de fora.
+ */
+export function assembleTeam(members: TeamMember[]): AssembledTeam {
+  const notes: string[] = [];
+  const healthy = members.filter((m) => {
+    const failed = m.health && m.health.model === m.model && !m.health.ok;
+    if (failed) notes.push(`${m.label} ficou de fora porque falhou no teste rápido (${m.health!.error ?? 'sem detalhe'}).`);
+    return !failed;
+  });
+
+  const specialist = healthy
+    .filter((m) => m.profile.skills.includes('frontend'))
+    .sort((a, b) => qualityOf(b) - qualityOf(a))[0];
+  // Especialistas não fazem o papel de rápido nem de inteligente.
+  const generalists = healthy.filter((m) => !m.profile.skills.includes('frontend'));
+
+  const byQuality = [...generalists].sort((a, b) => qualityOf(b) - qualityOf(a) || speedOf(b) - speedOf(a));
+  const smartCandidate = byQuality[0];
+  const free = generalists.filter((m) => !m.paid && m.id !== smartCandidate?.id).sort((a, b) => speedOf(b) - speedOf(a) || qualityOf(b) - qualityOf(a));
+
+  let smart = smartCandidate ?? null;
+  let fast = free[0] ?? null;
+
+  if (smart && !fast) {
+    const fasterPaid = generalists
+      .filter((m) => m.id !== smart!.id && speedOf(m) > speedOf(smart!))
+      .sort((a, b) => speedOf(b) - speedOf(a))[0];
+    if (fasterPaid) fast = fasterPaid;
+  }
+  if (smart && fast && qualityOf(fast) > qualityOf(smart)) [smart, fast] = [fast, smart];
+  if (smart && !fast && !smart.paid) {
+    // Uma única IA gratuita: ela é o rápido (nada de "inteligente" sem alguém mais forte).
+    fast = smart;
+    smart = null;
+  }
+
+  if (smart) notes.push(`${smart.label} é o inteligente: o mais forte que você conectou (${smart.profile.family}).`);
+  if (fast) {
+    notes.push(
+      fast.paid
+        ? `${fast.label} é o rápido: o mais veloz entre as suas IAs. Conecte uma IA gratuita para economizar ainda mais.`
+        : `${fast.label} é o rápido: gratuito e veloz, responde as mensagens simples.`,
+    );
+  }
+  if (!fast && smart) notes.push('Sem um modelo rápido, todas as mensagens vão para o inteligente. Conecte uma IA gratuita (Groq ou Gemini) para economizar.');
+  if (specialist) notes.push(`${specialist.label} é o especialista em interface: recebe pedidos de telas e componentes.`);
+  if (!smart && !fast) notes.push('Conecte pelo menos uma IA para montar o time.');
+
+  return { routing: { fast: fast?.id ?? null, smart: smart?.id ?? null, frontend: specialist?.id ?? null }, notes };
+}

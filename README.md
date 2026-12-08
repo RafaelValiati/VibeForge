@@ -2,12 +2,12 @@
 
 Parceiro de projeto para vibe coders. Você conversa sobre a sua ideia; por trás, um modelo forte orienta modelos baratos que constroem o software, gastando a cota cara só onde ela faz diferença.
 
-> **Estado atual: etapa 1.5.** Já funciona a conversa com resposta em tempo real e roteamento automático entre um modelo **rápido** e um **inteligente**: o app decide sozinho qual usar em cada mensagem para economizar cota sem perder qualidade. O gerente, os executores e a memória do projeto chegam nas próximas etapas.
+> **Estado atual: etapa 1.6.** Você conecta as suas IAs, o VibeForge testa cada uma e monta o time sozinho: um modelo **rápido** para o dia a dia, um **inteligente** para planejamento e código difícil e um **especialista em interface** (como o v0). Cada mensagem vai para quem faz melhor aquilo, economizando cota sem perder qualidade. O gerente, os executores e a memória do projeto chegam nas próximas etapas.
 
 ## Requisitos
 
 - Node.js 22 ou mais novo
-- Uma chave de API do Google Gemini, Groq ou OpenRouter (contas gratuitas servem), ou do Claude (Anthropic), que é cobrado por uso
+- Pelo menos uma chave de API: Google Gemini, Groq ou OpenRouter (contas gratuitas servem), ou Claude (Anthropic), OpenAI (GPT) e Vercel v0, cobrados por uso. Assinaturas como ChatGPT Plus e Claude Pro não servem: são as chaves de API das plataformas de desenvolvedores
 
 ## Como rodar
 
@@ -21,7 +21,7 @@ pnpm install
 pnpm start             # compila a interface e sobe o servidor
 ```
 
-Abra http://127.0.0.1:4317, clique em **Conectar uma IA**, cole a chave e o ID do modelo. Com duas IAs conectadas, escolha qual é a **Rápida** e qual é a **Inteligente** no topo da mesma tela.
+Abra http://127.0.0.1:4317, clique em **Conectar uma IA**, cole a chave e o ID do modelo. Cada IA conectada passa por um teste rápido, e o time (Rápido, Inteligente e Interface) é montado automaticamente no topo da mesma tela. Você pode trocar qualquer papel.
 
 ### Desenvolvimento
 
@@ -42,7 +42,7 @@ apps/
   web/         interface (React + Vite + Tailwind)
 packages/
   shared/      tipos e contratos entre servidor e interface
-  core/        roteador Rápido/Inteligente, triagem e substituição de provedores
+  core/        roteador, triagem, substituição de provedores e montagem do time
   db/          banco SQLite (libSQL + Drizzle), migrações
   providers/   modelos de IA (AI SDK) e cofre de chaves
 ```

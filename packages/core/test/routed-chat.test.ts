@@ -69,7 +69,7 @@ describe('buildPlan', () => {
   it('sem escolha explícita, usa o primeiro gratuito como rápido', () => {
     const plan = buildPlan({ fast: null, smart: null }, ready);
     expect(plan.fast[0]?.provider).toBe('groq');
-    expect(plan.available).toEqual({ fast: true, smart: false });
+    expect(plan.available).toEqual({ fast: true, smart: false, frontend: false });
   });
 });
 
@@ -123,5 +123,16 @@ describe('runRoutedChat', () => {
 
   it('lança erro quando nenhum modelo responde', async () => {
     await expect(run({ tier: 'fast', reason: 'x', triage: false }, { groq: http(500), gemini: http(500) })).rejects.toThrow();
+  });
+});
+
+describe('plano com especialista', () => {
+  it('especialista primeiro, depois o inteligente; nunca como substituto do rápido', () => {
+    const plan = buildPlan({ fast: 'groq', smart: 'claude', frontend: 'v0' }, [
+      ...ready,
+      { id: 'v0' as const, model: 'v0-1.5-md', label: 'v0', paid: true },
+    ]);
+    expect(plan.frontend.map((c) => `${c.provider}:${c.tier}`)).toEqual(['v0:frontend', 'claude:smart', 'groq:fast', 'gemini:fast']);
+    expect(plan.fast.map((c) => c.provider)).not.toContain('v0');
   });
 });

@@ -3,11 +3,11 @@ import { mkdirSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { createClient, type Client } from '@libsql/client';
-import { and, asc, desc, eq } from 'drizzle-orm';
+import { and, asc, desc, eq, sql } from 'drizzle-orm';
 import { drizzle, type LibSQLDatabase } from 'drizzle-orm/libsql';
 import { migrate } from 'drizzle-orm/libsql/migrator';
 import type { SQLiteColumn } from 'drizzle-orm/sqlite-core';
-import type { ChatMessage, Conversation, MessageRole, ProviderId, RoutingSettings, Tier } from '@vibeforge/shared';
+import type { ChatMessage, Conversation, MessageRole, ModelHealth, ModelStats, ProviderId, RoutingSettings, Tier } from '@vibeforge/shared';
 import * as schema from './schema.js';
 
 export { schema };
@@ -210,28 +210,105 @@ export class Store {
 
   async getRouting(actor: Actor): Promise<RoutingSettings> {
     const rows = await this.db
-      .select({ fast: schema.routingSettings.fastProvider, smart: schema.routingSettings.smartProvider })
+      .select({
+        fast: schema.routingSettings.fastProvider,
+        smart: schema.routingSettings.smartProvider,
+        frontend: schema.routingSettings.frontendProvider,
+        auto: schema.routingSettings.auto,
+      })
       .from(schema.routingSettings)
       .where(owned(schema.routingSettings, actor))
       .limit(1);
-    return { fast: (rows[0]?.fast as ProviderId | null) ?? null, smart: (rows[0]?.smart as ProviderId | null) ?? null };
+    const row = rows[0];
+    return {
+      fast: (row?.fast as ProviderId | null) ?? null,
+      smart: (row?.smart as ProviderId | null) ?? null,
+      frontend: (row?.frontend as ProviderId | null) ?? null,
+      auto: row?.auto ?? true,
+    };
   }
 
   async saveRouting(actor: Actor, routing: RoutingSettings): Promise<void> {
     const now = Date.now();
+    const values = {
+      fastProvider: routing.fast,
+      smartProvider: routing.smart,
+      frontendProvider: routing.frontend,
+      auto: routing.auto,
+      updatedAt: now,
+    };
     await this.db
       .insert(schema.routingSettings)
-      .values({
-        workspaceId: actor.workspaceId,
-        userId: actor.userId,
-        fastProvider: routing.fast,
-        smartProvider: routing.smart,
-        updatedAt: now,
-      })
+      .values({ workspaceId: actor.workspaceId, userId: actor.userId, ...values })
+      .onConflictDoUpdate({ target: [schema.routingSettings.workspaceId, schema.routingSettings.userId], set: values });
+  }
+
+  // ---------- Avaliação dos modelos ----------
+
+  async saveHealth(actor: Actor, provider: ProviderId, health: ModelHealth): Promise<void> {
+    const values = { ...health, provider };
+    await this.db
+      .insert(schema.providerHealth)
+      .values({ workspaceId: actor.workspaceId, userId: actor.userId, ...values })
       .onConflictDoUpdate({
-        target: [schema.routingSettings.workspaceId, schema.routingSettings.userId],
-        set: { fastProvider: routing.fast, smartProvider: routing.smart, updatedAt: now },
+        target: [schema.providerHealth.workspaceId, schema.providerHealth.userId, schema.providerHealth.provider],
+        set: values,
       });
+  }
+
+  async listHealth(actor: Actor): Promise<Map<ProviderId, ModelHealth>> {
+    const rows = await this.db.select().from(schema.providerHealth).where(owned(schema.providerHealth, actor));
+    return new Map(
+      rows.map((r) => [
+        r.provider as ProviderId,
+        { model: r.model, ok: r.ok, latencyMs: r.latencyMs, error: r.error, checkedAt: r.checkedAt },
+      ]),
+    );
+  }
+
+  async recordUsage(
+    actor: Actor,
+    usage: { provider: ProviderId; model: string; tier: Tier; outcome: 'answered' | 'failed' | 'escalated' | 'redone'; firstTokenMs?: number | null },
+  ): Promise<void> {
+    await this.db.insert(schema.modelUsage).values({
+      workspaceId: actor.workspaceId,
+      userId: actor.userId,
+      provider: usage.provider,
+      model: usage.model,
+      tier: usage.tier,
+      outcome: usage.outcome,
+      firstTokenMs: usage.firstTokenMs ?? null,
+    });
+  }
+
+  /** Estatísticas por provedor, considerando só o modelo configurado agora (chave `provider:model`). */
+  async usageStats(actor: Actor): Promise<Map<string, ModelStats>> {
+    const u = schema.modelUsage;
+    const rows = await this.db
+      .select({
+        provider: u.provider,
+        model: u.model,
+        answers: sql<number>`sum(case when ${u.outcome} = 'answered' then 1 else 0 end)`,
+        failures: sql<number>`sum(case when ${u.outcome} = 'failed' then 1 else 0 end)`,
+        escalations: sql<number>`sum(case when ${u.outcome} = 'escalated' then 1 else 0 end)`,
+        redone: sql<number>`sum(case when ${u.outcome} = 'redone' then 1 else 0 end)`,
+        avgFirstTokenMs: sql<number | null>`avg(${u.firstTokenMs})`,
+      })
+      .from(u)
+      .where(owned(u, actor))
+      .groupBy(u.provider, u.model);
+    return new Map(
+      rows.map((r) => [
+        `${r.provider}:${r.model}`,
+        {
+          answers: Number(r.answers),
+          failures: Number(r.failures),
+          escalations: Number(r.escalations),
+          redone: Number(r.redone),
+          avgFirstTokenMs: r.avgFirstTokenMs === null ? null : Math.round(Number(r.avgFirstTokenMs)),
+        },
+      ]),
+    );
   }
 }
 

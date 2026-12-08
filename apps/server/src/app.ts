@@ -3,10 +3,20 @@ import { existsSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import fastifyStatic from '@fastify/static';
 import Fastify, { type FastifyInstance, type FastifyReply, type FastifyRequest } from 'fastify';
-import { CooldownTracker, buildPlan, decideRoute, isSmallTalk, runRoutedChat, type RoutingPlan } from '@vibeforge/core';
+import {
+  CooldownTracker,
+  assembleTeam,
+  buildPlan,
+  decideRoute,
+  isSmallTalk,
+  profileFor,
+  runRoutedChat,
+  type RoutingPlan,
+} from '@vibeforge/core';
 import type { LanguageModel } from 'ai';
 import { LOCAL_ACTOR, type Store } from '@vibeforge/db';
 import {
+  checkModel,
   createLanguageModel,
   describeProviderError,
   streamChat,
@@ -87,28 +97,59 @@ export async function buildApp(options: AppOptions): Promise<FastifyInstance> {
   // ---------- Provedores e roteamento ----------
 
   async function providerStatuses(): Promise<ProviderStatus[]> {
-    const rows = await store.listProviderSettings(LOCAL_ACTOR);
+    const [rows, healthMap, stats] = await Promise.all([
+      store.listProviderSettings(LOCAL_ACTOR),
+      store.listHealth(LOCAL_ACTOR),
+      store.usageStats(LOCAL_ACTOR),
+    ]);
     return Promise.all(
       PROVIDER_IDS.map(async (id) => {
         const row = rows.find((r) => r.provider === id);
         const enabled = row?.enabled ?? false;
         const hasKey = Boolean(await secrets.get(id).catch(() => null));
-        return { id, ...PROVIDER_INFO[id], enabled, model: row?.model ?? null, hasKey, ready: enabled && hasKey };
+        const model = row?.model ?? null;
+        const health = healthMap.get(id);
+        return {
+          id,
+          ...PROVIDER_INFO[id],
+          enabled,
+          model,
+          hasKey,
+          ready: enabled && hasKey,
+          profile: model ? profileFor(id, model) : null,
+          // Só vale o teste feito com o modelo configurado agora.
+          health: health && health.model === model ? health : null,
+          stats: model ? (stats.get(`${id}:${model}`) ?? null) : null,
+        };
       }),
     );
   }
 
-  /** Remove do roteamento provedores que deixaram de estar prontos e preenche níveis vazios automaticamente. */
+  /**
+   * Estado das configurações. No modo automático, o time é remontado a cada consulta a partir dos perfis,
+   * do teste rápido e do histórico de uso, então ele se ajusta sozinho com o tempo.
+   */
   async function settingsSnapshot(): Promise<SettingsSnapshot> {
     const providers = await providerStatuses();
-    const ready = providers.filter((p) => p.ready);
+    const ready = providers.filter((p) => p.ready && p.model);
     const current = await store.getRouting(LOCAL_ACTOR);
-    const isReady = (id: ProviderId | null) => (id && ready.some((p) => p.id === id) ? id : null);
-    const routing: RoutingSettings = { fast: isReady(current.fast), smart: isReady(current.smart) };
-    if (!routing.fast) routing.fast = ready.find((p) => !p.paid && p.id !== routing.smart)?.id ?? null;
-    if (!routing.smart) routing.smart = ready.find((p) => p.paid && p.id !== routing.fast)?.id ?? null;
-    if (routing.fast !== current.fast || routing.smart !== current.smart) await store.saveRouting(LOCAL_ACTOR, routing);
-    return { providers, routing };
+    let routing: RoutingSettings;
+    let teamNotes: string[];
+    if (current.auto) {
+      const team = assembleTeam(
+        ready.map((p) => ({ id: p.id, label: p.label, model: p.model!, paid: p.paid, profile: p.profile!, health: p.health, stats: p.stats })),
+      );
+      routing = { ...team.routing, auto: true };
+      teamNotes = team.notes;
+    } else {
+      const isReady = (id: ProviderId | null) => (id && ready.some((p) => p.id === id) ? id : null);
+      routing = { fast: isReady(current.fast), smart: isReady(current.smart), frontend: isReady(current.frontend), auto: false };
+      teamNotes = ['Você montou o time manualmente. Use "Montar automaticamente" para o VibeForge escolher por você.'];
+    }
+    if (routing.fast !== current.fast || routing.smart !== current.smart || routing.frontend !== current.frontend || routing.auto !== current.auto) {
+      await store.saveRouting(LOCAL_ACTOR, routing);
+    }
+    return { providers, routing, teamNotes };
   }
 
   app.get('/api/settings', async () => settingsSnapshot());
@@ -137,12 +178,31 @@ export async function buildApp(options: AppOptions): Promise<FastifyInstance> {
     const body = routingSettingsSchema.safeParse(request.body);
     if (!body.success) return reply.code(400).send({ error: 'Dados inválidos.' });
     const ready = (await providerStatuses()).filter((p) => p.ready).map((p) => p.id);
-    const { fast, smart } = body.data;
-    if ((fast && !ready.includes(fast)) || (smart && !ready.includes(smart))) {
+    const { fast, smart, frontend } = body.data;
+    if ([fast, smart, frontend].some((id) => id && !ready.includes(id))) {
       return reply.code(400).send({ error: 'Escolha só IAs conectadas e ativas.' });
     }
     if (fast && fast === smart) return reply.code(400).send({ error: 'Use IAs diferentes para o rápido e o inteligente.' });
-    await store.saveRouting(LOCAL_ACTOR, { fast, smart });
+    await store.saveRouting(LOCAL_ACTOR, { fast, smart, frontend, auto: false });
+    return settingsSnapshot();
+  });
+
+  /** Volta a montar o time automaticamente. */
+  app.post('/api/team/auto', async () => {
+    const current = await store.getRouting(LOCAL_ACTOR);
+    await store.saveRouting(LOCAL_ACTOR, { ...current, auto: true });
+    return settingsSnapshot();
+  });
+
+  /** Teste rápido: confirma chave e modelo e mede a velocidade, com poucos tokens. */
+  app.post<{ Params: { id: string } }>('/api/providers/:id/check', async (request, reply) => {
+    const id = providerIdSchema.safeParse(request.params.id);
+    if (!id.success) return reply.code(400).send({ error: 'Dados inválidos.' });
+    const row = (await store.listProviderSettings(LOCAL_ACTOR)).find((r) => r.provider === id.data);
+    const apiKey = await secrets.get(id.data).catch(() => null);
+    if (!row?.enabled || !apiKey) return reply.code(409).send({ error: 'Conecte esta IA antes de testar.' });
+    const result = await checkModel(makeModel({ provider: id.data, model: row.model, apiKey }));
+    await store.saveHealth(LOCAL_ACTOR, id.data, { model: row.model, ...result, checkedAt: Date.now() });
     return settingsSnapshot();
   });
 
@@ -171,7 +231,7 @@ export async function buildApp(options: AppOptions): Promise<FastifyInstance> {
       routing,
       rows.map((p) => ({ id: p.id, model: p.model!, label: p.label, paid: p.paid })),
     );
-    return plan.available.fast || plan.available.smart ? plan : null;
+    return plan.available.fast || plan.available.smart || plan.available.frontend ? plan : null;
   }
 
   /**
@@ -217,6 +277,8 @@ export async function buildApp(options: AppOptions): Promise<FastifyInstance> {
     });
     const turns = args.history.slice(-HISTORY_LIMIT).map((m) => ({ role: m.role, content: m.content }));
 
+    let routeStarted = 0;
+    let firstTokenMs: number | null = null;
     try {
       const run = runRoutedChat({
         decision,
@@ -236,13 +298,26 @@ export async function buildApp(options: AppOptions): Promise<FastifyInstance> {
       while (!step.done) {
         const event = step.value;
         if (event.type === 'route') {
+          routeStarted = performance.now();
+          firstTokenMs = null;
           send({ type: 'route', tier: event.candidate.tier, provider: event.candidate.provider, model: event.candidate.model, reason: event.reason });
+        } else if (event.type === 'outcome') {
+          const { provider, model, tier } = event.candidate;
+          await store.recordUsage(LOCAL_ACTOR, { provider, model, tier, outcome: event.outcome });
         } else {
+          if (event.type === 'delta' && firstTokenMs === null) firstTokenMs = Math.round(performance.now() - routeStarted);
           send(event);
         }
         step = await run.next();
       }
       const { text, candidate, reason } = step.value;
+      await store.recordUsage(LOCAL_ACTOR, {
+        provider: candidate.provider,
+        model: candidate.model,
+        tier: candidate.tier,
+        outcome: 'answered',
+        firstTokenMs,
+      });
       if (args.replacedMessageId) await store.deleteMessage(LOCAL_ACTOR, args.conversationId, args.replacedMessageId);
       const message = await store.addMessage(LOCAL_ACTOR, {
         id: assistantMessageId,
@@ -307,6 +382,10 @@ export async function buildApp(options: AppOptions): Promise<FastifyInstance> {
     const question = messages.at(-2);
     if (last?.role !== 'assistant' || question?.role !== 'user') {
       return reply.code(409).send({ error: 'Não há resposta para gerar de novo.' });
+    }
+    // Pedir outra resposta é sinal de que esta não serviu: entra no histórico do modelo.
+    if (last.provider && last.model && last.tier) {
+      await store.recordUsage(LOCAL_ACTOR, { provider: last.provider, model: last.model, tier: last.tier, outcome: 'redone' });
     }
     await respond(request, reply, {
       conversationId: conversation.id,

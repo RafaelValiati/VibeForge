@@ -1,6 +1,6 @@
-import { Brain, Check, ExternalLink, KeyRound, X, Zap } from 'lucide-react';
+import { Activity, Brain, Check, ExternalLink, KeyRound, Palette, RefreshCw, Sparkles, X, Zap } from 'lucide-react';
 import { useEffect, useRef, useState } from 'react';
-import type { ProviderId, ProviderStatus, RoutingSettings, SettingsSnapshot, Tier } from '@vibeforge/shared';
+import type { ProviderId, ProviderStatus, SettingsSnapshot } from '@vibeforge/shared';
 import { api } from '../api';
 
 interface Props {
@@ -26,7 +26,7 @@ export function SettingsDialog({ settings, onClose, onSaved }: Props) {
       ref={dialogRef}
       onClose={onClose}
       onClick={(e) => e.target === dialogRef.current && onClose()}
-      className="m-auto max-h-[calc(100vh-2rem)] w-[min(680px,calc(100vw-2rem))] overflow-y-auto rounded-2xl border border-ink-700 bg-ink-900 p-0 text-ink-100 shadow-2xl backdrop:bg-black/70 backdrop:backdrop-blur-sm"
+      className="m-auto max-h-[calc(100vh-2rem)] w-[min(760px,calc(100vw-2rem))] overflow-y-auto rounded-2xl border border-ink-700 bg-ink-900 p-0 text-ink-100 shadow-2xl backdrop:bg-black/70 backdrop:backdrop-blur-sm"
       aria-labelledby="settings-title"
     >
       <div className="flex items-center justify-between border-b border-ink-800 px-6 py-4">
@@ -41,7 +41,7 @@ export function SettingsDialog({ settings, onClose, onSaved }: Props) {
         </button>
       </div>
 
-      <RoutingSection providers={providers} routing={routing} onSaved={onSaved} />
+      <TeamSection settings={settings} onSaved={onSaved} />
 
       <div className="grid gap-5 border-t border-ink-800 p-6 md:grid-cols-[190px_1fr]">
         <div role="tablist" aria-label="Provedores" className="flex flex-wrap gap-2 md:flex-col md:flex-nowrap">
@@ -63,7 +63,7 @@ export function SettingsDialog({ settings, onClose, onSaved }: Props) {
                   <span className="rounded-md border border-forge-500/40 px-1.5 py-px text-[11px] text-forge-300">pago</span>
                 )}
               </span>
-              {p.ready && <Check size={15} className="shrink-0 text-emerald-400" aria-label="conectado" />}
+              {p.ready && <HealthDot provider={p} />}
             </button>
           ))}
         </div>
@@ -73,23 +73,31 @@ export function SettingsDialog({ settings, onClose, onSaved }: Props) {
   );
 }
 
-function RoutingSection({
-  providers,
-  routing,
-  onSaved,
-}: {
-  providers: ProviderStatus[];
-  routing: RoutingSettings;
-  onSaved: (settings: SettingsSnapshot) => void;
-}) {
+function HealthDot({ provider }: { provider: ProviderStatus }) {
+  if (provider.health && !provider.health.ok) {
+    return <span className="h-2 w-2 shrink-0 rounded-full bg-red-400" aria-label="falhou no teste" title={provider.health.error ?? ''} />;
+  }
+  return <Check size={15} className="shrink-0 text-emerald-400" aria-label="conectado" />;
+}
+
+const ROLES: Array<{ key: 'fast' | 'smart' | 'frontend'; title: string; description: string; icon: React.ReactNode }> = [
+  { key: 'fast', title: 'Rápido', description: 'Mensagens simples, de preferência grátis', icon: <Zap size={16} className="text-forge-400" /> },
+  { key: 'smart', title: 'Inteligente', description: 'Planejamento, código e problemas difíceis', icon: <Brain size={16} className="text-violet-300" /> },
+  { key: 'frontend', title: 'Interface', description: 'Telas e componentes (ex.: Vercel v0)', icon: <Palette size={16} className="text-sky-300" /> },
+];
+
+function TeamSection({ settings, onSaved }: { settings: SettingsSnapshot; onSaved: (settings: SettingsSnapshot) => void }) {
+  const { providers, routing, teamNotes } = settings;
   const ready = providers.filter((p) => p.ready);
   const [error, setError] = useState<string | null>(null);
 
-  const change = async (tier: Tier, value: string) => {
+  const change = async (role: 'fast' | 'smart' | 'frontend', value: string) => {
     setError(null);
-    const next: RoutingSettings = { ...routing, [tier]: (value || null) as ProviderId | null };
-    const other: Tier = tier === 'fast' ? 'smart' : 'fast';
-    if (next[tier] && next[tier] === next[other]) next[other] = routing[tier];
+    const next = { fast: routing.fast, smart: routing.smart, frontend: routing.frontend, [role]: (value || null) as ProviderId | null };
+    if (role !== 'frontend' && next.fast && next.fast === next.smart) {
+      const other = role === 'fast' ? 'smart' : 'fast';
+      next[other] = routing[role];
+    }
     try {
       onSaved(await api.saveRouting(next));
     } catch (e) {
@@ -97,37 +105,74 @@ function RoutingSection({
     }
   };
 
+  const auto = async () => {
+    setError(null);
+    try {
+      onSaved(await api.autoTeam());
+    } catch (e) {
+      setError((e as Error).message);
+    }
+  };
+
   return (
-    <section className="px-6 pt-5 pb-6" aria-labelledby="routing-title">
-      <h3 id="routing-title" className="font-medium">
-        Como o VibeForge usa suas IAs
-      </h3>
-      <p className="mt-1 text-sm text-ink-400">
-        Mensagens simples vão para o rápido. Planejamento, código e problemas difíceis vão direto para o inteligente. Na
-        dúvida, o rápido avalia e passa para o inteligente se precisar.
-      </p>
-      <div className="mt-4 grid gap-3 sm:grid-cols-2">
-        <TierSelect
-          tier="fast"
-          icon={<Zap size={16} className="text-forge-400" />}
-          title="Rápido"
-          description="Respostas imediatas, de preferência grátis"
-          value={routing.fast}
-          options={ready}
-          onChange={(v) => change('fast', v)}
-        />
-        <TierSelect
-          tier="smart"
-          icon={<Brain size={16} className="text-violet-300" />}
-          title="Inteligente"
-          description="O mais forte que você tiver"
-          value={routing.smart}
-          options={ready}
-          onChange={(v) => change('smart', v)}
-        />
+    <section className="px-6 pt-5 pb-6" aria-labelledby="team-title">
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <h3 id="team-title" className="flex items-center gap-2 font-medium">
+          Seu time
+          {routing.auto && (
+            <span className="inline-flex items-center gap-1 rounded-full bg-emerald-400/10 px-2 py-0.5 text-xs text-emerald-300">
+              <Sparkles size={11} /> montado automaticamente
+            </span>
+          )}
+        </h3>
+        {!routing.auto && (
+          <button
+            onClick={auto}
+            className="inline-flex items-center gap-1.5 rounded-lg border border-ink-700 px-3 py-1.5 text-xs text-ink-300 transition hover:border-forge-500/50 hover:text-ink-100"
+          >
+            <Sparkles size={13} className="text-forge-400" /> Montar automaticamente
+          </button>
+        )}
       </div>
-      {ready.length === 0 && (
-        <p className="mt-3 text-sm text-forge-300">Conecte pelo menos uma IA abaixo para começar.</p>
+      <div className="mt-4 grid gap-3 sm:grid-cols-3">
+        {ROLES.map((role) => {
+          const id = `role-${role.key}`;
+          // Especialistas em interface só aparecem no papel de interface.
+          const options = role.key === 'frontend' ? ready : ready.filter((p) => !p.profile?.skills.includes('frontend'));
+          return (
+            <div key={role.key} className="rounded-xl border border-ink-800 bg-ink-850 p-3.5">
+              <label htmlFor={id} className="flex items-center gap-2 text-sm font-medium">
+                {role.icon}
+                {role.title}
+              </label>
+              <p className="mt-0.5 mb-2.5 text-xs text-ink-400">{role.description}</p>
+              <select
+                id={id}
+                value={routing[role.key] ?? ''}
+                onChange={(e) => change(role.key, e.target.value)}
+                disabled={ready.length === 0}
+                className="w-full rounded-lg border border-ink-700 bg-ink-950 px-2.5 py-2 text-sm focus:border-forge-500/60 focus:outline-none disabled:opacity-50"
+              >
+                <option value="">Nenhum</option>
+                {options.map((p) => (
+                  <option key={p.id} value={p.id}>
+                    {p.label}
+                  </option>
+                ))}
+              </select>
+            </div>
+          );
+        })}
+      </div>
+      {teamNotes.length > 0 && (
+        <ul className="mt-4 space-y-1.5 text-sm text-ink-300">
+          {teamNotes.map((note) => (
+            <li key={note} className="flex gap-2">
+              <span className="mt-2 h-1 w-1 shrink-0 rounded-full bg-ink-400" aria-hidden="true" />
+              {note}
+            </li>
+          ))}
+        </ul>
       )}
       {error && (
         <p role="alert" className="mt-3 text-sm text-red-300">
@@ -138,37 +183,62 @@ function RoutingSection({
   );
 }
 
-function TierSelect(props: {
-  tier: Tier;
-  icon: React.ReactNode;
-  title: string;
-  description: string;
-  value: ProviderId | null;
-  options: ProviderStatus[];
-  onChange: (value: string) => void;
-}) {
-  const id = `tier-${props.tier}`;
+function ProviderInsights({ provider, onSaved }: { provider: ProviderStatus; onSaved: (s: SettingsSnapshot) => void }) {
+  const [checking, setChecking] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const { profile, health, stats } = provider;
+  if (!provider.ready) return null;
+
+  const check = async () => {
+    setChecking(true);
+    setError(null);
+    try {
+      onSaved(await api.checkProvider(provider.id));
+    } catch (e) {
+      setError((e as Error).message);
+    } finally {
+      setChecking(false);
+    }
+  };
+
   return (
-    <div className="rounded-xl border border-ink-800 bg-ink-850 p-3.5">
-      <label htmlFor={id} className="flex items-center gap-2 text-sm font-medium">
-        {props.icon}
-        {props.title}
-      </label>
-      <p className="mt-0.5 mb-2.5 text-xs text-ink-400">{props.description}</p>
-      <select
-        id={id}
-        value={props.value ?? ''}
-        onChange={(e) => props.onChange(e.target.value)}
-        disabled={props.options.length === 0}
-        className="w-full rounded-lg border border-ink-700 bg-ink-950 px-2.5 py-2 text-sm focus:border-forge-500/60 focus:outline-none disabled:opacity-50"
-      >
-        <option value="">Nenhum</option>
-        {props.options.map((p) => (
-          <option key={p.id} value={p.id}>
-            {p.label} · {p.model}
-          </option>
-        ))}
-      </select>
+    <div className="space-y-2 rounded-xl border border-ink-800 bg-ink-850 p-3.5 text-sm">
+      {profile && (
+        <p className="text-ink-300">
+          <span className="text-ink-100">{profile.family}</span> · força {profile.strength}/5 · velocidade {profile.speed}/5
+        </p>
+      )}
+      <div className="flex flex-wrap items-center gap-3">
+        {checking ? (
+          <span className="text-ink-400">Testando...</span>
+        ) : health ? (
+          health.ok ? (
+            <span className="inline-flex items-center gap-1.5 text-emerald-300">
+              <Activity size={14} /> Respondeu em {(health.latencyMs / 1000).toFixed(1)} s
+            </span>
+          ) : (
+            <span className="text-red-300">Falhou no teste: {health.error}</span>
+          )
+        ) : (
+          <span className="text-ink-400">Ainda não testado</span>
+        )}
+        <button
+          type="button"
+          onClick={check}
+          disabled={checking}
+          className="inline-flex items-center gap-1.5 text-xs text-forge-400 hover:text-forge-300 disabled:opacity-50"
+        >
+          <RefreshCw size={12} /> {health ? 'Testar de novo' : 'Testar agora'}
+        </button>
+      </div>
+      {stats && stats.answers + stats.failures > 0 && (
+        <p className="text-xs text-ink-400">
+          {stats.answers} respostas · {stats.redone} refeitas · {stats.failures} falhas
+          {stats.escalations > 0 && ` · pediu ajuda ${stats.escalations}x`}
+          {stats.avgFirstTokenMs !== null && ` · começa a responder em ${(stats.avgFirstTokenMs / 1000).toFixed(1)} s`}
+        </p>
+      )}
+      {error && <p className="text-xs text-red-300">{error}</p>}
     </div>
   );
 }
@@ -197,7 +267,20 @@ function ProviderForm({ provider, onSaved }: { provider: ProviderStatus; onSaved
       });
       onSaved(result);
       setApiKey('');
-      setStatus({ kind: 'ok', text: enabled ? `${provider.label} conectado.` : `${provider.label} desativado.` });
+      if (enabled) {
+        // Teste rápido logo após conectar: confirma a chave e mede a velocidade para montar o time.
+        setStatus({ kind: 'ok', text: `${provider.label} conectado. Testando...` });
+        const checked = await api.checkProvider(provider.id);
+        onSaved(checked);
+        const health = checked.providers.find((p) => p.id === provider.id)?.health;
+        setStatus(
+          health?.ok
+            ? { kind: 'ok', text: `${provider.label} conectado e respondendo.` }
+            : { kind: 'error', text: `${provider.label} foi salvo, mas falhou no teste: ${health?.error ?? 'sem detalhe'}` },
+        );
+      } else {
+        setStatus({ kind: 'ok', text: `${provider.label} desativado.` });
+      }
     } catch (e) {
       setStatus({ kind: 'error', text: (e as Error).message });
     } finally {
@@ -254,6 +337,8 @@ function ProviderForm({ provider, onSaved }: { provider: ProviderStatus; onSaved
         />
         <p className="mt-1.5 text-xs text-ink-400">{provider.modelHint}</p>
       </div>
+
+      <ProviderInsights provider={provider} onSaved={onSaved} />
 
       {provider.paid && (
         <div className="rounded-xl border border-forge-500/30 bg-forge-500/5 p-3.5 text-sm">

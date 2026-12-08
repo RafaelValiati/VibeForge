@@ -13,6 +13,8 @@
     "@ai-sdk/anthropic": "^4.0.115",
     "@ai-sdk/google": "^4.0.133",
     "@ai-sdk/groq": "^4.0.91",
+    "@ai-sdk/openai": "^4.0.130",
+    "@ai-sdk/vercel": "^3.0.30",
     "@napi-rs/keyring": "^2.1.2",
     "@openrouter/ai-sdk-provider": "^3.1.0",
     "@vibeforge/shared": "workspace:*",

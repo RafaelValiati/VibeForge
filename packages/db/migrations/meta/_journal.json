@@ -15,6 +15,13 @@
       "when": 1796737851797,
       "tag": "0001_complex_morph",
       "breakpoints": true
+    },
+    {
+      "idx": 2,
+      "version": "6",
+      "when": 1796739008284,
+      "tag": "0002_last_tomas",
+      "breakpoints": true
     }
   ]
 }

@@ -45,8 +45,10 @@ export const api = {
   getSettings: () => request<SettingsSnapshot>('/api/settings'),
   saveProvider: (id: ProviderId, input: ProviderSettingsInput) =>
     request<SettingsSnapshot>(`/api/providers/${id}`, { method: 'PUT', body: JSON.stringify(input) }),
-  saveRouting: (routing: RoutingSettings) =>
+  saveRouting: (routing: Pick<RoutingSettings, 'fast' | 'smart' | 'frontend'>) =>
     request<SettingsSnapshot>('/api/routing', { method: 'PUT', body: JSON.stringify(routing) }),
+  checkProvider: (id: ProviderId) => request<SettingsSnapshot>(`/api/providers/${id}/check`, { method: 'POST', body: '{}' }),
+  autoTeam: () => request<SettingsSnapshot>('/api/team/auto', { method: 'POST', body: '{}' }),
 };
 
 export type ChatRequest =

@@ -1,0 +1,83 @@
+import { describe, expect, it } from 'vitest';
+import type { ProviderId } from '@vibeforge/shared';
+import { assembleTeam, profileFor, type TeamMember } from '../src/team.js';
+
+const member = (id: ProviderId, model: string, paid: boolean, extra: Partial<TeamMember> = {}): TeamMember => ({
+  id,
+  label: id,
+  model,
+  paid,
+  profile: profileFor(id, model),
+  health: null,
+  stats: null,
+  ...extra,
+});
+
+describe('profileFor', () => {
+  it('reconhece famílias pelo nome do modelo', () => {
+    expect(profileFor('claude', 'claude-sonnet-5-5')).toMatchObject({ family: 'Claude Sonnet', strength: 5 });
+    expect(profileFor('claude', 'claude-haiku-5-5')).toMatchObject({ family: 'Claude Haiku', speed: 5 });
+    expect(profileFor('openai', 'gpt-5-mini')).toMatchObject({ family: 'GPT compacto' });
+    expect(profileFor('gemini', 'gemini-3-flash')).toMatchObject({ family: 'Gemini Flash' });
+    expect(profileFor('groq', 'llama-3.1-8b-instant')).toMatchObject({ family: 'modelo aberto leve', strength: 2 });
+    expect(profileFor('v0', 'v0-1.5-md').skills).toContain('frontend');
+    expect(profileFor('groq', 'nome-desconhecido')).toMatchObject({ family: 'modelo no Groq' });
+  });
+});
+
+describe('assembleTeam', () => {
+  it('caso do Rafael: Claude e GPT pagos + Groq grátis', () => {
+    const team = assembleTeam([
+      member('claude', 'claude-sonnet-5-5', true),
+      member('openai', 'gpt-5', true),
+      member('groq', 'llama-3.3-70b-versatile', false),
+    ]);
+    expect(team.routing.fast).toBe('groq');
+    expect(['claude', 'openai']).toContain(team.routing.smart);
+  });
+
+  it('o mais rápido medido desempata entre dois fortes', () => {
+    const team = assembleTeam([
+      member('claude', 'claude-sonnet-5-5', true, { health: { model: 'claude-sonnet-5-5', ok: true, latencyMs: 2500, error: null, checkedAt: 0 } }),
+      member('openai', 'gpt-5', true, { health: { model: 'gpt-5', ok: true, latencyMs: 700, error: null, checkedAt: 0 } }),
+    ]);
+    expect(team.routing.smart).toBe('openai');
+  });
+
+  it('só pagos: um compacto mais veloz vira o rápido', () => {
+    const team = assembleTeam([member('claude', 'claude-sonnet-5-5', true), member('openai', 'gpt-5-mini', true)]);
+    expect(team.routing).toMatchObject({ smart: 'claude', fast: 'openai' });
+  });
+
+  it('só pagos e todos fortes: sem rápido, e avisa como economizar', () => {
+    const team = assembleTeam([member('claude', 'claude-sonnet-5-5', true)]);
+    expect(team.routing).toMatchObject({ smart: 'claude', fast: null });
+    expect(team.notes.join(' ')).toMatch(/gratuita/);
+  });
+
+  it('uma única IA gratuita vira o rápido', () => {
+    expect(assembleTeam([member('gemini', 'gemini-3-flash', false)]).routing).toMatchObject({ fast: 'gemini', smart: null });
+  });
+
+  it('v0 vira especialista em interface, nunca rápido ou inteligente', () => {
+    const team = assembleTeam([member('v0', 'v0-1.5-md', true), member('groq', 'llama-3.1-8b-instant', false)]);
+    expect(team.routing).toEqual({ fast: 'groq', smart: null, frontend: 'v0' });
+  });
+
+  it('modelo que falhou no teste fica de fora', () => {
+    const team = assembleTeam([
+      member('claude', 'claude-sonnet-5-5', true, { health: { model: 'claude-sonnet-5-5', ok: false, latencyMs: 100, error: 'chave recusada', checkedAt: 0 } }),
+      member('gemini', 'gemini-3-flash', false),
+    ]);
+    expect(team.routing.smart).toBeNull();
+    expect(team.notes[0]).toMatch(/falhou/);
+  });
+
+  it('histórico de respostas refeitas rebaixa o modelo', () => {
+    const team = assembleTeam([
+      member('claude', 'claude-sonnet-5-5', true, { stats: { answers: 10, failures: 0, escalations: 0, redone: 9, avgFirstTokenMs: null } }),
+      member('openai', 'gpt-5', true),
+    ]);
+    expect(team.routing.smart).toBe('openai');
+  });
+});

@@ -17,7 +17,7 @@ export interface RouteDecision {
 export interface RouteInput {
   text: string;
   mode: RoutingMode;
-  available: { fast: boolean; smart: boolean };
+  available: { fast: boolean; smart: boolean; frontend?: boolean };
   /** Última resposta da IA nesta conversa, para manter o nível em assuntos complexos. */
   previous?: { tier: Tier | null; createdAt: number } | null;
   now?: number;
@@ -72,6 +72,13 @@ const COMPLEX_RULES: Array<{ pattern: RegExp; reason: string }> = [
   },
 ];
 
+const FRONTEND = /\b(front-?end|interface|tela|telas|layout|componente\w*|react|css|tailwind|html|botao|botoes|formulario|design|responsiv\w*|landing( page)?|pagina|paginas|ui|ux|visual|navbar|menu|dashboard)\b/;
+
+/** Pedido que envolve interface visual (telas, componentes, estilo). */
+export function isFrontendRequest(text: string): boolean {
+  return FRONTEND.test(normalize(text));
+}
+
 const CODE_LINE = /([;{}]\s*$)|=>|^\s*(def|class|function|const|let|var|import|from|export|return|public|private|async|await|if|for|while)\b/m;
 const STACK_TRACE =
   /(traceback \(most recent call last\)|^\s+at .+[(:]\d+[:)]|\b(type|syntax|reference|value|key|index|attribute|runtime)error\b|exception in thread|segmentation fault|npm err!|cannot find module|undefined is not)/im;
@@ -113,7 +120,10 @@ export function isSmallTalk(text: string): boolean {
 
 export function decideRoute(input: RouteInput): RouteDecision {
   const { available } = input;
-  if (!available.fast && !available.smart) throw new Error('Nenhum modelo configurado.');
+  if (!available.fast && !available.smart) {
+    if (available.frontend) return { tier: 'frontend', reason: 'só o especialista em interface está configurado', triage: false };
+    throw new Error('Nenhum modelo configurado.');
+  }
   if (!available.smart) return { tier: 'fast', reason: 'só o modelo rápido está configurado', triage: false };
   if (!available.fast) return { tier: 'smart', reason: 'só o modelo inteligente está configurado', triage: false };
 
@@ -131,6 +141,9 @@ export function decideRoute(input: RouteInput): RouteDecision {
   }
 
   const complex = complexityReason(input.text);
+  if (complex && available.frontend && isFrontendRequest(input.text)) {
+    return { tier: 'frontend', reason: 'pedido de interface para o especialista', triage: false };
+  }
   if (complex) return { tier: 'smart', reason: complex, triage: false };
 
   const shortReply = tokens.length > 0 && tokens.length <= 6 && tokens.every((t) => SHORT_REPLY.has(t) || SOCIAL.has(t));

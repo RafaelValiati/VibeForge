@@ -37,7 +37,11 @@ export function App() {
   const [conversations, setConversations] = useState<Conversation[]>([]);
   const [currentId, setCurrentId] = useState<string | null>(null);
   const [messages, setMessages] = useState<ChatMessage[]>([]);
-  const [settings, setSettings] = useState<SettingsSnapshot>({ providers: [], routing: { fast: null, smart: null } });
+  const [settings, setSettings] = useState<SettingsSnapshot>({
+    providers: [],
+    routing: { fast: null, smart: null, frontend: null, auto: true },
+    teamNotes: [],
+  });
   const [streaming, setStreaming] = useState<StreamingState | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [settingsOpen, setSettingsOpen] = useState(false);
@@ -46,7 +50,7 @@ export function App() {
   const abortRef = useRef<AbortController | null>(null);
   const streamingRef = useRef<StreamingState | null>(null);
 
-  const hasProvider = settings.providers.some((p) => p.ready);
+  const hasProvider = Boolean(settings.routing.fast || settings.routing.smart || settings.routing.frontend);
   const hasSmart = Boolean(settings.routing.smart);
 
   const setMode = useCallback((next: RoutingMode) => {

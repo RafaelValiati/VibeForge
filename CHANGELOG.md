@@ -1,5 +1,14 @@
 # Registro de mudanças
 
+## 0.3.0 — Etapa 1.6: time montado automaticamente
+
+- Novos provedores por chave de API: **OpenAI (GPT)** e **Vercel v0**, ambos marcados como pagos e ativados só com confirmação de cobrança.
+- **Avaliação das IAs em três camadas:** perfis conhecidos por família de modelo (força, velocidade, especialidades), **teste rápido** automático ao conectar (poucos tokens, mede o tempo de resposta) e **histórico real** de uso (respostas, falhas, escaladas, respostas refeitas e tempo até o primeiro trecho).
+- **Montagem automática do time:** inteligente = o mais forte (descontando histórico ruim), rápido = o mais veloz entre os gratuitos, **especialista em interface** = um modelo como o v0. Modelos que falham no teste ficam de fora. O time se ajusta sozinho com o uso e explica cada escolha.
+- **Delegação por especialidade:** pedidos de construir telas e componentes vão para o especialista em interface; sem ele, para o inteligente. Perguntas simples sobre CSS não gastam o especialista pago.
+- Escolha manual de qualquer papel continua possível, e o botão "Montar automaticamente" devolve a escolha ao VibeForge.
+- 76 testes automatizados.
+
 ## 0.2.0 — Etapa 1.5: conversa com dois cérebros
 
 - Dois níveis de IA configurados uma vez: **Rápido** (barato e veloz) e **Inteligente** (o mais forte). IAs gratuitas viram o rápido e pagas viram o inteligente automaticamente.
