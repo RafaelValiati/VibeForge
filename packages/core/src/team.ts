@@ -6,6 +6,11 @@ import type { ModelHealth, ModelProfile, ModelStats, ProviderId, RoutingSettings
  */
 const PROFILE_RULES: Array<{ test: (provider: ProviderId, model: string) => boolean; profile: ModelProfile }> = [
   {
+    test: (p) => p === 'claude-code',
+    // Agente, não modelo cru: é forte e deliberado, por isso entra como inteligente e nunca como rápido.
+    profile: { family: 'Claude Code, no seu computador', strength: 5, speed: 1, skills: ['planning', 'code', 'chat'] },
+  },
+  {
     test: (p, m) => p === 'v0' || /^v0-/.test(m),
     profile: { family: 'Vercel v0', strength: 4, speed: 3, skills: ['frontend', 'code'] },
   },
@@ -36,6 +41,7 @@ const PROFILE_RULES: Array<{ test: (provider: ProviderId, model: string) => bool
 
 const PROVIDER_DEFAULT: Record<ProviderId, ModelProfile> = {
   claude: { family: 'Claude', strength: 5, speed: 3, skills: ['planning', 'code', 'chat'] },
+  'claude-code': { family: 'Claude Code, no seu computador', strength: 5, speed: 1, skills: ['planning', 'code', 'chat'] },
   openai: { family: 'GPT', strength: 4, speed: 3, skills: ['planning', 'code', 'chat'] },
   gemini: { family: 'Gemini', strength: 3, speed: 4, skills: ['chat', 'code'] },
   groq: { family: 'modelo no Groq', strength: 3, speed: 5, skills: ['chat'] },
@@ -62,6 +68,8 @@ export interface TeamMember {
   label: string;
   model: string;
   paid: boolean;
+  /** Agente instalado no computador: pesado e deliberado, nunca ocupa o papel de rápido. */
+  localAgent?: boolean;
   profile: ModelProfile;
   health: ModelHealth | null;
   stats: ModelStats | null;
@@ -79,6 +87,9 @@ export function qualityOf(member: TeamMember): number {
 }
 
 export function speedOf(member: TeamMember): number {
+  // Num agente local o teste só mede a detecção do programa, que é instantânea e não diz nada
+  // sobre o tempo de resposta. Por isso o perfil manda.
+  if (member.localAgent) return member.profile.speed;
   if (member.health?.ok && member.health.model === member.model) return speedFromLatency(member.health.latencyMs);
   if (member.stats?.avgFirstTokenMs) return speedFromLatency(member.stats.avgFirstTokenMs);
   return member.profile.speed;
@@ -112,25 +123,33 @@ export function assembleTeam(members: TeamMember[]): AssembledTeam {
 
   const byQuality = [...generalists].sort((a, b) => qualityOf(b) - qualityOf(a) || speedOf(b) - speedOf(a));
   const smartCandidate = byQuality[0];
-  const free = generalists.filter((m) => !m.paid && m.id !== smartCandidate?.id).sort((a, b) => speedOf(b) - speedOf(a) || qualityOf(b) - qualityOf(a));
+  const free = generalists
+    .filter((m) => !m.paid && !m.localAgent && m.id !== smartCandidate?.id)
+    .sort((a, b) => speedOf(b) - speedOf(a) || qualityOf(b) - qualityOf(a));
 
   let smart = smartCandidate ?? null;
   let fast = free[0] ?? null;
 
   if (smart && !fast) {
     const fasterPaid = generalists
-      .filter((m) => m.id !== smart!.id && speedOf(m) > speedOf(smart!))
+      .filter((m) => m.id !== smart!.id && !m.localAgent && speedOf(m) > speedOf(smart!))
       .sort((a, b) => speedOf(b) - speedOf(a))[0];
     if (fasterPaid) fast = fasterPaid;
   }
   if (smart && fast && qualityOf(fast) > qualityOf(smart)) [smart, fast] = [fast, smart];
-  if (smart && !fast && !smart.paid) {
+  if (smart && !fast && !smart.paid && !smart.localAgent) {
     // Uma única IA gratuita: ela é o rápido (nada de "inteligente" sem alguém mais forte).
     fast = smart;
     smart = null;
   }
 
-  if (smart) notes.push(`${smart.label} é o inteligente: o mais forte que você conectou (${smart.profile.family}).`);
+  if (smart) {
+    notes.push(
+      smart.localAgent
+        ? `${smart.label} é o inteligente: usa a sua assinatura pelo programa instalado no computador (${smart.profile.family}).`
+        : `${smart.label} é o inteligente: o mais forte que você conectou (${smart.profile.family}).`,
+    );
+  }
   if (fast) {
     notes.push(
       fast.paid

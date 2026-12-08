@@ -81,3 +81,30 @@ describe('assembleTeam', () => {
     expect(team.routing.smart).toBe('openai');
   });
 });
+
+describe('agente local no time', () => {
+  const local = (extra: Partial<TeamMember> = {}): TeamMember => ({
+    ...member('claude-code', 'sonnet', false),
+    localAgent: true,
+    ...extra,
+  });
+
+  it('vira o inteligente, nunca o rápido, mesmo detectado num piscar de olhos', () => {
+    const team = assembleTeam([
+      local({ health: { model: 'sonnet', ok: true, latencyMs: 120, error: null, checkedAt: 0 } }),
+      member('groq', 'llama-3.1-8b-instant', false),
+    ]);
+    expect(team.routing).toMatchObject({ smart: 'claude-code', fast: 'groq' });
+  });
+
+  it('sozinho, continua sendo o inteligente e o app pede uma IA rápida', () => {
+    const team = assembleTeam([local()]);
+    expect(team.routing).toMatchObject({ smart: 'claude-code', fast: null });
+    expect(team.notes.join(' ')).toMatch(/assinatura/);
+  });
+
+  it('não é rebaixado por um pago mais fraco', () => {
+    const team = assembleTeam([local(), member('openai', 'gpt-5-mini', true)]);
+    expect(team.routing.smart).toBe('claude-code');
+  });
+});

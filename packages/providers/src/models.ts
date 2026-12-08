@@ -30,6 +30,9 @@ export function createLanguageModel({ provider, model, apiKey }: ModelConfig): L
       return createOpenAI({ apiKey })(model);
     case 'v0':
       return createVercel({ apiKey })(model);
+    case 'claude-code':
+      // Agente local: roda por processo, não por chave de API. Veja local-agent.ts.
+      throw new Error('O agente local não usa chave de API.');
   }
 }
 
@@ -70,16 +73,50 @@ export async function* streamChat(options: StreamChatOptions): AsyncGenerator<st
   }
 }
 
+/**
+ * O SDK embrulha a falha do provedor (RetryError guarda em `lastError`/`errors`, e `cause` encadeia),
+ * então o código HTTP precisa ser procurado na cadeia inteira, não só no erro de fora.
+ */
+function findStatus(error: unknown, depth = 0): number {
+  if (depth > 6 || typeof error !== 'object' || error === null) return 0;
+  const candidate = error as { statusCode?: unknown; cause?: unknown; lastError?: unknown; errors?: unknown };
+  const status = Number(candidate.statusCode);
+  if (Number.isFinite(status) && status > 0) return status;
+  const nested: unknown[] = [candidate.cause, candidate.lastError, ...(Array.isArray(candidate.errors) ? candidate.errors : [])];
+  for (const inner of nested) {
+    const found = findStatus(inner, depth + 1);
+    if (found) return found;
+  }
+  return 0;
+}
+
+/** Junta as mensagens da cadeia, para reconhecer erros que o provedor não devolve com código próprio. */
+function collectMessages(error: unknown, depth = 0): string {
+  if (depth > 6 || typeof error !== 'object' || error === null) return '';
+  const candidate = error as { message?: unknown; responseBody?: unknown; cause?: unknown; lastError?: unknown; errors?: unknown };
+  const parts = [String(candidate.message ?? ''), String(candidate.responseBody ?? '')];
+  const nested: unknown[] = [candidate.cause, candidate.lastError, ...(Array.isArray(candidate.errors) ? candidate.errors : [])];
+  for (const inner of nested) parts.push(collectMessages(inner, depth + 1));
+  return parts.join(' ');
+}
+
 /** Converte um erro de provedor numa frase curta e segura para mostrar ao usuário (sem chaves nem respostas brutas). */
 export function describeProviderError(error: unknown): string {
-  const status = typeof error === 'object' && error !== null && 'statusCode' in error ? Number(error.statusCode) : 0;
+  const status = findStatus(error);
+  const text = collectMessages(error).toLowerCase();
+  const modelProblem = /model|modelo/.test(text) && /not found|not exist|unsupported|invalid|unknown|no such/.test(text);
+
   if (status === 401 || status === 403) return 'A chave de API foi recusada pelo provedor. Confira a chave nas configurações.';
-  if (status === 404) return 'O provedor não encontrou esse modelo. Confira o ID do modelo nas configurações.';
+  if (status === 404 || modelProblem) return 'O provedor não reconheceu esse modelo. Escolha um da lista nas configurações.';
   if (status === 402) return 'O provedor recusou por falta de crédito ou de pagamento na conta.';
   if (status === 429) return 'O provedor recusou por limite de uso (cota). Tente mais tarde ou use outro provedor.';
   if (status === 529) return 'O provedor está sobrecarregado no momento. Tente de novo em instantes.';
+  if (status === 400) return 'O provedor recusou o pedido. Confira o modelo escolhido nas configurações.';
   if (status >= 500) return 'O provedor está com problemas no momento. Tente de novo em instantes.';
-  if (error instanceof Error && /abort|interrompida/i.test(error.message)) return 'Resposta interrompida.';
+  if (/abort|interrompida/i.test(text)) return 'Resposta interrompida.';
+  if (/fetch failed|network|enotfound|econnrefused|timeout/.test(text)) {
+    return 'Não foi possível falar com o provedor. Verifique a sua conexão com a internet.';
+  }
   return 'Não foi possível obter resposta do provedor. Verifique a conexão e as configurações.';
 }
 

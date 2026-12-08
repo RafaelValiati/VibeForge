@@ -4,6 +4,7 @@ import {
   type ChatStreamEvent,
   type Conversation,
   type ProviderId,
+  type ModelCatalog,
   type ProviderSettingsInput,
   type RoutingMode,
   type RoutingSettings,
@@ -48,6 +49,8 @@ export const api = {
   saveRouting: (routing: Pick<RoutingSettings, 'fast' | 'smart' | 'frontend'>) =>
     request<SettingsSnapshot>('/api/routing', { method: 'PUT', body: JSON.stringify(routing) }),
   checkProvider: (id: ProviderId) => request<SettingsSnapshot>(`/api/providers/${id}/check`, { method: 'POST', body: '{}' }),
+  listModels: (id: ProviderId, apiKey?: string) =>
+    request<ModelCatalog>(`/api/providers/${id}/models`, { method: 'POST', body: JSON.stringify(apiKey ? { apiKey } : {}) }),
   autoTeam: () => request<SettingsSnapshot>('/api/team/auto', { method: 'POST', body: '{}' }),
 };
 

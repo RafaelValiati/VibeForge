@@ -1,0 +1,168 @@
+import { chmodSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import {
+  describeLocalAgentError,
+  detectLocalAgent,
+  renderConversation,
+  resolveBinary,
+  streamLocalAgent,
+  type ResolvedBinary,
+} from '../src/local-agent.js';
+
+let dir: string;
+
+/** Binário falso que imita o Claude Code: escreve as linhas pedidas e sai com o código dado. */
+function fakeAgent(lines: string[], exitCode = 0, stderr = ''): ResolvedBinary {
+  const path = join(dir, 'fake-claude');
+  const body = lines.map((l) => `console.log(${JSON.stringify(l)});`).join('\n');
+  writeFileSync(
+    path,
+    `#!/usr/bin/env node
+process.stdin.resume();
+process.stdin.on('end', () => {
+  ${body}
+  ${stderr ? `process.stderr.write(${JSON.stringify(stderr)});` : ''}
+  process.exit(${exitCode});
+});
+`,
+  );
+  chmodSync(path, 0o755);
+  return { path, useShell: false };
+}
+
+const run = async (binary: ResolvedBinary, content = 'oi') => {
+  const parts: string[] = [];
+  for await (const text of streamLocalAgent({
+    binary,
+    model: 'sonnet',
+    systemPrompt: 'SYS',
+    history: [{ role: 'user', content }],
+    cwd: dir,
+    signal: new AbortController().signal,
+  })) {
+    parts.push(text);
+  }
+  return parts;
+};
+
+const delta = (text: string) =>
+  JSON.stringify({ type: 'stream_event', event: { type: 'content_block_delta', delta: { type: 'text_delta', text } } });
+
+beforeEach(() => {
+  dir = mkdtempSync(join(tmpdir(), 'vibeforge-local-'));
+});
+afterEach(() => rmSync(dir, { recursive: true, force: true }));
+
+describe('streamLocalAgent', () => {
+  it('entrega os pedaços de texto na ordem', async () => {
+    const binary = fakeAgent([
+      JSON.stringify({ type: 'system', subtype: 'init', tools: [] }),
+      delta('Olá'),
+      delta(', mundo'),
+      JSON.stringify({ type: 'result', subtype: 'success', is_error: false, result: 'Olá, mundo' }),
+    ]);
+    expect((await run(binary)).join('')).toBe('Olá, mundo');
+  });
+
+  it('sem pedaços parciais, usa os blocos da mensagem sem repetir', async () => {
+    const binary = fakeAgent([
+      JSON.stringify({ type: 'assistant', message: { content: [{ type: 'text', text: 'Primeira parte.' }] } }),
+      JSON.stringify({
+        type: 'assistant',
+        message: { content: [{ type: 'text', text: 'Primeira parte.' }, { type: 'text', text: ' Segunda.' }] },
+      }),
+      JSON.stringify({ type: 'result', subtype: 'success', is_error: false, result: 'ignorado' }),
+    ]);
+    expect((await run(binary)).join('')).toBe('Primeira parte. Segunda.');
+  });
+
+  it('usa o resultado final quando não veio nenhum texto antes', async () => {
+    const binary = fakeAgent([JSON.stringify({ type: 'result', subtype: 'success', is_error: false, result: 'só o final' })]);
+    expect((await run(binary)).join('')).toBe('só o final');
+  });
+
+  it('explica em português quando o Claude Code não está logado', async () => {
+    const binary = fakeAgent(
+      [JSON.stringify({ type: 'result', subtype: 'success', is_error: true, result: 'Authentication error · not signed in' })],
+      1,
+    );
+    await expect(run(binary)).rejects.toThrow();
+    try {
+      await run(binary);
+    } catch (error) {
+      expect(describeLocalAgentError(error)).toMatch(/claude login/);
+    }
+  });
+
+  it('explica o limite de uso da assinatura', async () => {
+    const binary = fakeAgent([JSON.stringify({ type: 'result', is_error: true, result: 'Usage limit reached' })], 1);
+    try {
+      await run(binary);
+      expect.unreachable();
+    } catch (error) {
+      expect(describeLocalAgentError(error)).toMatch(/limite de uso/);
+    }
+  });
+
+  it('falha com mensagem útil quando o programa morre sem responder', async () => {
+    const binary = fakeAgent([], 1, 'boom');
+    try {
+      await run(binary);
+      expect.unreachable();
+    } catch (error) {
+      expect(describeLocalAgentError(error)).toBeTruthy();
+    }
+  });
+
+  it('ignora linhas que não são JSON', async () => {
+    const binary = fakeAgent(['aviso solto do terminal', delta('ok')]);
+    expect((await run(binary)).join('')).toBe('ok');
+  });
+});
+
+describe('renderConversation', () => {
+  it('coloca o histórico antes da mensagem atual', () => {
+    const text = renderConversation([
+      { role: 'user', content: 'quero um app' },
+      { role: 'assistant', content: 'de que tipo?' },
+      { role: 'user', content: 'de receitas' },
+    ]);
+    expect(text).toContain('<conversa_ate_agora>');
+    expect(text).toContain('Pessoa: quero um app');
+    expect(text).toContain('Você: de que tipo?');
+    expect(text.trim().endsWith('de receitas')).toBe(true);
+  });
+
+  it('manda só a mensagem quando a conversa está começando', () => {
+    expect(renderConversation([{ role: 'user', content: 'oi' }])).toBe('oi');
+  });
+});
+
+describe('detecção', () => {
+  it('avisa quando o programa não está instalado', async () => {
+    // `dir` está vazio, então nenhum "claude" é encontrado; o resto do PATH fica para achar o `which`.
+    const original = process.env.PATH;
+    process.env.PATH = `${dir}:${original}`;
+    try {
+      expect(await resolveBinary('nao-existe-mesmo-vibeforge')).toBeNull();
+    } finally {
+      process.env.PATH = original;
+    }
+  });
+
+  it('encontra e lê a versão de um programa instalado', async () => {
+    writeFileSync(join(dir, 'claude'), '#!/bin/sh\necho "2.1.339 (Claude Code)"\n');
+    chmodSync(join(dir, 'claude'), 0o755);
+    const original = process.env.PATH;
+    process.env.PATH = `${dir}:${original}`;
+    try {
+      const status = await detectLocalAgent();
+      expect(status).toMatchObject({ installed: true, problem: null });
+      expect(status.version).toContain('2.1.339');
+    } finally {
+      process.env.PATH = original;
+    }
+  });
+});

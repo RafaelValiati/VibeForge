@@ -1,0 +1,322 @@
+import { spawn, type ChildProcessWithoutNullStreams } from 'node:child_process';
+import { once } from 'node:events';
+import { platform } from 'node:os';
+import type { LocalAgentStatus } from '@vibeforge/shared';
+
+/**
+ * Executa o Claude Code já instalado no computador do usuário.
+ *
+ * Regras que este módulo segue, e que não devem ser afrouxadas:
+ * - O binário é executado **como publicado pela Anthropic**, sem modificação.
+ * - Nenhum método de autenticação dele é removido, desabilitado ou restringido:
+ *   o ambiente é repassado intacto, então ele decide sozinho entre login da assinatura
+ *   e ANTHROPIC_API_KEY, exatamente como faria no terminal.
+ * - O VibeForge **nunca** lê, guarda nem repassa credenciais ou tokens de sessão.
+ *   Quem faz login é o usuário, pelo próprio programa (`claude login`).
+ * - O uso é cobrado direto na conta em que o usuário fez login.
+ */
+
+const BIN = 'claude';
+
+/** Ferramentas desligadas no modo conversa: aqui ele responde, não mexe em arquivos. */
+const CHAT_DISALLOWED = [
+  'Task',
+  'Bash',
+  'Edit',
+  'Write',
+  'Read',
+  'NotebookEdit',
+  'WebFetch',
+  'WebSearch',
+  'Glob',
+  'Grep',
+];
+
+export interface ResolvedBinary {
+  path: string;
+  /** .cmd e .bat no Windows só rodam através do shell. */
+  useShell: boolean;
+}
+
+/** Procura o executável no PATH do usuário, sem depender de caminhos fixos de instalação. */
+export async function resolveBinary(bin = BIN): Promise<ResolvedBinary | null> {
+  const windows = platform() === 'win32';
+  const finder = windows ? 'where' : 'which';
+  try {
+    const child = spawn(finder, [bin], { stdio: ['ignore', 'pipe', 'ignore'], shell: windows });
+    let out = '';
+    child.stdout.on('data', (c: Buffer) => (out += c.toString()));
+    const [code] = (await once(child, 'close')) as [number | null];
+    if (code !== 0) return null;
+    const paths = out
+      .split(/\r?\n/)
+      .map((l) => l.trim())
+      .filter(Boolean);
+    // No Windows o `where` costuma listar o script sem extensão antes do .cmd; o .cmd é o que roda.
+    const chosen = windows ? (paths.find((p) => /\.(cmd|bat|exe)$/i.test(p)) ?? paths[0]) : paths[0];
+    if (!chosen) return null;
+    return { path: chosen, useShell: /\.(cmd|bat)$/i.test(chosen) };
+  } catch {
+    return null;
+  }
+}
+
+/** Detecção rápida e gratuita: só pergunta a versão, sem consumir nada da assinatura. */
+export async function detectLocalAgent(timeoutMs = 15_000): Promise<LocalAgentStatus> {
+  const resolved = await resolveBinary();
+  if (!resolved) {
+    return {
+      installed: false,
+      version: null,
+      problem: 'O Claude Code não foi encontrado neste computador. Instale pelo site da Anthropic e abra o VibeForge de novo.',
+    };
+  }
+  try {
+    const child = spawn(resolved.path, ['--version'], {
+      stdio: ['ignore', 'pipe', 'ignore'],
+      shell: resolved.useShell,
+      timeout: timeoutMs,
+    });
+    let out = '';
+    child.stdout.on('data', (c: Buffer) => (out += c.toString()));
+    const [code] = (await once(child, 'close')) as [number | null];
+    if (code !== 0) {
+      return { installed: false, version: null, problem: 'O Claude Code está instalado, mas não respondeu. Tente abrir o terminal e rodar: claude --version' };
+    }
+    return { installed: true, version: out.trim().split('\n')[0] ?? null, problem: null };
+  } catch {
+    return { installed: false, version: null, problem: 'Não foi possível executar o Claude Code neste computador.' };
+  }
+}
+
+export interface LocalTurn {
+  role: 'user' | 'assistant';
+  content: string;
+}
+
+/** Monta a conversa num único texto, já que o modo print recebe um prompt só. */
+export function renderConversation(history: LocalTurn[]): string {
+  const previous = history.slice(0, -1);
+  const current = history.at(-1);
+  const parts: string[] = [];
+  if (previous.length > 0) {
+    parts.push('<conversa_ate_agora>');
+    for (const turn of previous) {
+      parts.push(`${turn.role === 'user' ? 'Pessoa' : 'Você'}: ${turn.content}`);
+    }
+    parts.push('</conversa_ate_agora>', '');
+  }
+  parts.push(current?.content ?? '');
+  return parts.join('\n');
+}
+
+export interface LocalAgentRun {
+  binary: ResolvedBinary;
+  /** Apelido validado: sonnet, opus ou fable. */
+  model: string;
+  systemPrompt: string;
+  history: LocalTurn[];
+  /** Pasta em que o agente roda. Hoje é uma pasta vazia: o modo conversa não mexe em arquivos. */
+  cwd: string;
+  signal: AbortSignal;
+}
+
+class LocalAgentError extends Error {
+  constructor(
+    message: string,
+    readonly friendly: string,
+    /** Reaproveita a lógica de espera e substituição já usada com os provedores de API. */
+    readonly statusCode?: number,
+  ) {
+    super(message);
+  }
+}
+
+/** Traduz a falha do agente numa frase que o usuário consegue agir em cima. */
+export function describeLocalAgentError(error: unknown): string | null {
+  if (error instanceof LocalAgentError) return error.friendly;
+  return null;
+}
+
+/** 429 faz o roteador esperar e tentar outra IA, como já acontece com as de API. */
+function statusFor(raw: string): number | undefined {
+  return /usage limit|rate limit|quota|too many requests/i.test(raw) ? 429 : undefined;
+}
+
+function friendlyFor(raw: string): string {
+  const text = raw.toLowerCase();
+  if (/authentication|not signed in|unauthorized|please run .*login|invalid api key/.test(text)) {
+    return 'O Claude Code não está logado. Abra o terminal, rode: claude login, e tente de novo.';
+  }
+  if (/usage limit|rate limit|quota|too many requests/.test(text)) {
+    return 'A sua assinatura do Claude atingiu o limite de uso por enquanto. Tente mais tarde ou use outra IA.';
+  }
+  if (/enoent|not found|command not found/.test(text)) {
+    return 'O Claude Code não foi encontrado neste computador.';
+  }
+  return 'O Claude Code não conseguiu responder. Tente rodar o mesmo pedido no terminal para ver o erro completo.';
+}
+
+/**
+ * Roda o agente e entrega a resposta em pedaços, conforme ela é escrita.
+ * Erros viram mensagens amigáveis; nada de credencial passa por aqui.
+ */
+export async function* streamLocalAgent(run: LocalAgentRun): AsyncGenerator<string> {
+  const args = [
+    '--print',
+    '--output-format',
+    'stream-json',
+    '--include-partial-messages',
+    '--verbose',
+    '--model',
+    run.model,
+    '--append-system-prompt',
+    run.systemPrompt,
+    '--disallowedTools',
+    ...CHAT_DISALLOWED,
+    '--disable-slash-commands',
+  ];
+
+  let child: ChildProcessWithoutNullStreams;
+  try {
+    child = spawn(run.binary.path, args, {
+      cwd: run.cwd,
+      shell: run.binary.useShell,
+      stdio: ['pipe', 'pipe', 'pipe'],
+      // O ambiente vai intacto: é ele que carrega o login que o usuário já fez.
+      env: process.env,
+    });
+  } catch (error) {
+    throw new LocalAgentError(String(error), friendlyFor(String(error)), statusFor(String(error)));
+  }
+
+  const stop = () => child.kill();
+  run.signal.addEventListener('abort', stop, { once: true });
+
+  child.stdin.end(renderConversation(run.history));
+
+  let stderr = '';
+  child.stderr.on('data', (c: Buffer) => (stderr += c.toString()));
+
+  const queue: string[] = [];
+  let buffer = '';
+  let sawPartial = false;
+  let emitted = 0;
+  let blocksEmitted = 0;
+  let fallback = '';
+  let failure: string | null = null;
+
+  const handle = (line: string) => {
+    let event: Record<string, unknown>;
+    try {
+      event = JSON.parse(line) as Record<string, unknown>;
+    } catch {
+      return; // linha que não é JSON: ignora, o texto vem pelos eventos
+    }
+    const type = event.type;
+
+    if (type === 'stream_event') {
+      const inner = event.event as { type?: string; delta?: { type?: string; text?: string } } | undefined;
+      if (inner?.type === 'content_block_delta' && inner.delta?.type === 'text_delta' && inner.delta.text) {
+        sawPartial = true;
+        queue.push(inner.delta.text);
+      }
+      return;
+    }
+
+    if (type === 'assistant' && !sawPartial) {
+      // Sem pedaços parciais: entrega cada bloco de texto inteiro, sem repetir os já entregues.
+      const content = (event.message as { content?: Array<{ type?: string; text?: string }> } | undefined)?.content ?? [];
+      const texts = content.filter((b) => b.type === 'text' && b.text).map((b) => b.text!);
+      for (const text of texts.slice(blocksEmitted)) queue.push(text);
+      blocksEmitted = texts.length;
+      return;
+    }
+
+    if (type === 'result') {
+      const text = typeof event.result === 'string' ? event.result : '';
+      if (event.is_error) failure = text || stderr;
+      else fallback = text;
+    }
+  };
+
+  child.stdout.on('data', (chunk: Buffer) => {
+    buffer += chunk.toString();
+    let index = buffer.indexOf('\n');
+    while (index !== -1) {
+      const line = buffer.slice(0, index).trim();
+      buffer = buffer.slice(index + 1);
+      if (line) handle(line);
+      index = buffer.indexOf('\n');
+    }
+  });
+
+  const finished = once(child, 'close') as Promise<[number | null]>;
+  let done = false;
+  void finished.then(() => (done = true));
+
+  // Vai entregando o que já chegou enquanto o processo roda.
+  while (!done || queue.length > 0) {
+    if (queue.length === 0) {
+      await new Promise((resolve) => setTimeout(resolve, 25));
+      continue;
+    }
+    const text = queue.shift()!;
+    emitted += text.length;
+    yield text;
+  }
+
+  const [code] = await finished;
+  run.signal.removeEventListener('abort', stop);
+  if (buffer.trim()) handle(buffer.trim());
+  while (queue.length > 0) {
+    const text = queue.shift()!;
+    emitted += text.length;
+    yield text;
+  }
+
+  if (run.signal.aborted) return;
+  if (failure) throw new LocalAgentError(failure, friendlyFor(failure), statusFor(failure));
+  if (emitted === 0 && fallback) {
+    yield fallback;
+    return;
+  }
+  if (emitted === 0) {
+    const raw = stderr.trim() || `o programa terminou com código ${code}`;
+    throw new LocalAgentError(raw, friendlyFor(raw), statusFor(raw));
+  }
+}
+
+/** O que o servidor usa para falar com o agente local. Trocável nos testes. */
+export interface LocalAgentAdapter {
+  detect(): Promise<LocalAgentStatus>;
+  stream(options: { model: string; system: string; history: LocalTurn[]; signal: AbortSignal }): AsyncIterable<string>;
+}
+
+export function createLocalAgentAdapter(cwd: string): LocalAgentAdapter {
+  let cached: ResolvedBinary | null = null;
+  const resolve = async () => {
+    if (!cached) cached = await resolveBinary();
+    return cached;
+  };
+  return {
+    detect: async () => {
+      cached = null; // sempre procura de novo: o usuário pode ter acabado de instalar
+      return detectLocalAgent();
+    },
+    stream: async function* (options) {
+      const binary = await resolve();
+      if (!binary) {
+        throw new LocalAgentError('binário não encontrado', friendlyFor('not found'));
+      }
+      yield* streamLocalAgent({
+        binary,
+        model: options.model,
+        systemPrompt: options.system,
+        history: options.history,
+        cwd,
+        signal: options.signal,
+      });
+    },
+  };
+}
