@@ -1,0 +1,21 @@
+{
+  "name": "@vibeforge/server",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "dev": "tsx watch src/main.ts",
+    "start": "tsx src/main.ts",
+    "typecheck": "tsc -p tsconfig.json"
+  },
+  "dependencies": {
+    "@fastify/static": "^11.0.0",
+    "@vibeforge/db": "workspace:*",
+    "@vibeforge/providers": "workspace:*",
+    "@vibeforge/shared": "workspace:*",
+    "ai": "^7.1.1",
+    "fastify": "^5.12.8",
+    "tsx": "^4.23.15",
+    "zod": "^4.6.7"
+  }
+}

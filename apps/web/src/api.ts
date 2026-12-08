@@ -1,0 +1,89 @@
+import {
+  TOKEN_HEADER,
+  type ChatMessage,
+  type ChatStreamEvent,
+  type Conversation,
+  type ProviderId,
+  type ProviderSettingsInput,
+  type ProviderStatus,
+} from '@vibeforge/shared';
+
+const token = document.querySelector<HTMLMetaElement>('meta[name="vibeforge-token"]')?.content ?? '';
+
+export class ApiError extends Error {
+  constructor(
+    message: string,
+    readonly status: number,
+  ) {
+    super(message);
+  }
+}
+
+async function request<T>(path: string, init: RequestInit = {}): Promise<T> {
+  let res: Response;
+  try {
+    res = await fetch(path, {
+      ...init,
+      headers: { 'Content-Type': 'application/json', [TOKEN_HEADER]: token, ...init.headers },
+    });
+  } catch {
+    throw new ApiError('Sem conexão com o servidor do VibeForge. Ele está rodando?', 0);
+  }
+  if (!res.ok) {
+    const body = (await res.json().catch(() => ({}))) as { error?: string };
+    throw new ApiError(body.error ?? `Erro ${res.status}`, res.status);
+  }
+  return res.json() as Promise<T>;
+}
+
+export const api = {
+  listConversations: () => request<Conversation[]>('/api/conversations'),
+  createConversation: () => request<Conversation>('/api/conversations', { method: 'POST', body: '{}' }),
+  listMessages: (id: string) => request<ChatMessage[]>(`/api/conversations/${encodeURIComponent(id)}/messages`),
+  listProviders: () => request<ProviderStatus[]>('/api/providers'),
+  saveProvider: (id: ProviderId, input: ProviderSettingsInput) =>
+    request<ProviderStatus[]>(`/api/providers/${id}`, { method: 'PUT', body: JSON.stringify(input) }),
+};
+
+/** Envia uma mensagem e chama `onEvent` para cada evento transmitido pelo servidor. */
+export async function sendMessage(
+  conversationId: string,
+  content: string,
+  onEvent: (event: ChatStreamEvent) => void,
+  signal: AbortSignal,
+): Promise<void> {
+  let res: Response;
+  try {
+    res = await fetch(`/api/conversations/${encodeURIComponent(conversationId)}/messages`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', [TOKEN_HEADER]: token },
+      body: JSON.stringify({ content }),
+      signal,
+    });
+  } catch (error) {
+    if (signal.aborted) return;
+    throw new ApiError('Sem conexão com o servidor do VibeForge. Ele está rodando?', 0);
+  }
+  if (!res.ok || !res.body) {
+    const body = (await res.json().catch(() => ({}))) as { error?: string };
+    throw new ApiError(body.error ?? `Erro ${res.status}`, res.status);
+  }
+  const reader = res.body.pipeThrough(new TextDecoderStream()).getReader();
+  let buffer = '';
+  try {
+    for (;;) {
+      const { value, done } = await reader.read();
+      if (done) break;
+      buffer += value;
+      let boundary = buffer.indexOf('\n\n');
+      while (boundary !== -1) {
+        const block = buffer.slice(0, boundary);
+        buffer = buffer.slice(boundary + 2);
+        if (block.startsWith('data: ')) onEvent(JSON.parse(block.slice(6)) as ChatStreamEvent);
+        boundary = buffer.indexOf('\n\n');
+      }
+    }
+  } catch (error) {
+    if (!signal.aborted) throw error;
+  }
+}
