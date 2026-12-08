@@ -9,6 +9,7 @@
     "typecheck": "tsc -p tsconfig.json"
   },
   "dependencies": {
+    "@fontsource-variable/bricolage-grotesque": "^5.3.1",
     "@vibeforge/shared": "workspace:*",
     "lucide-react": "^1.89.0",
     "react": "^19.3.1",

@@ -1,10 +1,11 @@
-import { AlertTriangle, ArrowUp, Brain, Check, Copy, Info, Menu, Plug, RefreshCw, Sparkles, Square, X, Zap } from 'lucide-react';
+import { AlertTriangle, Anvil, Brain, Check, Copy, Hammer, Info, Menu, Plug, RefreshCw, Sparkles, Square, X, Zap } from 'lucide-react';
 import { useEffect, useRef, useState, type KeyboardEvent } from 'react';
 import Markdown from 'react-markdown';
 import remarkGfm from 'remark-gfm';
 import type { ChatMessage, RoutingMode } from '@vibeforge/shared';
 import type { StreamingState } from '../App';
-import { Logo } from './Logo';
+import { Logo, Wordmark } from './Logo';
+import { MalhoAtAnvil, MalhoHead } from './Malho';
 import { TierBadge } from './TierBadge';
 
 interface Props {
@@ -21,12 +22,14 @@ interface Props {
   onDismissError: () => void;
   onOpenSettings: () => void;
   onOpenSidebar: () => void;
+  panelOpen: boolean;
+  onTogglePanel: () => void;
 }
 
 const SUGGESTIONS = [
-  'Quero criar um app para organizar as receitas da minha família',
-  'Me ajuda a planejar um site para o meu pequeno negócio',
-  'Tenho uma ideia de jogo simples, por onde começo?',
+  'Um app para guardar as receitas da família',
+  'Um site para o meu pequeno negócio',
+  'Um joguinho simples para o navegador',
 ];
 
 export function ChatView(props: Props) {
@@ -64,21 +67,34 @@ export function ChatView(props: Props) {
 
   return (
     <main className="relative flex min-w-0 flex-1 flex-col bg-ink-950">
-      <header className="flex items-center gap-3 border-b border-ink-800 px-4 py-3 md:hidden">
+      <header className="flex items-center gap-3 px-4 py-3 md:px-6">
         <button
           onClick={props.onOpenSidebar}
-          className="rounded-lg p-1.5 text-ink-300 hover:bg-ink-800"
+          className="rounded-lg p-1.5 text-ink-300 hover:bg-ink-800 md:hidden"
           aria-label="Abrir conversas"
         >
           <Menu size={20} />
         </button>
-        <span className="font-semibold">
-          Vibe<span className="forge-text">Forge</span>
+        <span className="flex items-center gap-2 md:hidden">
+          <Logo size={24} />
+          <Wordmark />
         </span>
+        {!empty && (
+          <button
+            onClick={props.onTogglePanel}
+            aria-pressed={props.panelOpen}
+            className={`ml-auto inline-flex items-center gap-2 rounded-lg px-3 py-1.5 text-sm transition ${
+              props.panelOpen ? 'bg-ink-800 text-ink-100' : 'text-ink-400 hover:bg-ink-850 hover:text-ink-100'
+            }`}
+          >
+            <Anvil size={16} className="text-forge-500" />
+            Na bigorna
+          </button>
+        )}
       </header>
 
       <div className="flex-1 overflow-y-auto">
-        <div className="mx-auto w-full max-w-3xl px-4 py-8 md:px-8">
+        <div className="mx-auto w-full max-w-3xl px-4 pt-2 pb-8 md:px-8">
           {empty ? (
             <EmptyState hasProvider={hasProvider} onPick={submit} onOpenSettings={props.onOpenSettings} />
           ) : (
@@ -95,7 +111,7 @@ export function ChatView(props: Props) {
                 ))}
               {streaming && (
                 <li className="flex gap-4">
-                  <AssistantAvatar />
+                  <MalhoHead size={30} working />
                   <div className="min-w-0 flex-1">
                     {streaming.route && (
                       <div className="mb-2">
@@ -169,7 +185,7 @@ export function ChatView(props: Props) {
                 className="forge-gradient flex h-9 w-9 items-center justify-center rounded-xl text-ink-950 transition hover:brightness-110 disabled:opacity-30 disabled:hover:brightness-100"
                 aria-label="Enviar mensagem"
               >
-                <ArrowUp size={18} strokeWidth={2.5} />
+                <Hammer size={17} strokeWidth={2.4} />
               </button>
             )}
           </div>
@@ -189,24 +205,31 @@ function EmptyState({
   onOpenSettings: () => void;
 }) {
   return (
-    <div className="flex min-h-[55vh] flex-col items-center justify-center text-center">
-      <div className="relative mb-6">
-        <div className="forge-gradient absolute inset-0 rounded-full opacity-30 blur-2xl" aria-hidden="true" />
-        <Logo size={56} />
+    <div className="flex min-h-[60vh] flex-col items-center justify-center text-center">
+      <div className="forge-floor relative w-full max-w-md rounded-[28px] px-6 pt-2">
+        <MalhoAtAnvil className="mx-auto h-auto w-72" />
       </div>
-      <h1 className="text-3xl font-semibold tracking-tight md:text-4xl">
-        O que vamos <span className="forge-text">construir</span> hoje?
+      <div className="relative mt-4 max-w-md rounded-2xl border border-ink-700 bg-ink-900 px-5 py-3.5 text-left">
+        <span
+          className="absolute -top-2 left-1/2 h-4 w-4 -translate-x-1/2 rotate-45 border-t border-l border-ink-700 bg-ink-900"
+          aria-hidden="true"
+        />
+        <p className="font-display text-[15px] text-ink-100">
+          {hasProvider
+            ? 'Opa! Eu sou o Malho. Me conta a sua ideia do seu jeito: eu pergunto o que faltar e a gente forja junto.'
+            : 'Opa! Eu sou o Malho. Antes de acender a forja, conecte pelo menos uma IA.'}
+        </p>
+      </div>
+      <h1 className="font-display mt-8 text-[34px] leading-tight font-bold tracking-tight md:text-[42px]">
+        O que vamos forjar hoje?
       </h1>
-      <p className="mt-3 max-w-md text-ink-300">
-        Conte sua ideia do seu jeito. Eu faço perguntas, explico cada decisão e acompanho o projeto com você.
-      </p>
       {hasProvider ? (
-        <div className="mt-8 grid w-full max-w-xl gap-2.5">
+        <div className="mt-6 flex max-w-2xl flex-wrap justify-center gap-2">
           {SUGGESTIONS.map((s) => (
             <button
               key={s}
               onClick={() => onPick(s)}
-              className="rounded-xl border border-ink-800 bg-ink-900 px-4 py-3 text-left text-sm text-ink-300 transition hover:border-forge-500/50 hover:text-ink-100"
+              className="rounded-full border border-ink-700 bg-ink-900 px-4 py-2 text-sm text-ink-300 transition hover:border-forge-500/60 hover:text-ink-100"
             >
               {s}
             </button>
@@ -215,7 +238,7 @@ function EmptyState({
       ) : (
         <button
           onClick={onOpenSettings}
-          className="forge-gradient mt-8 flex items-center gap-2 rounded-xl px-5 py-3 font-medium text-ink-950 transition hover:brightness-110"
+          className="forge-gradient mt-6 flex items-center gap-2 rounded-xl px-5 py-3 font-medium text-ink-950 transition hover:brightness-110"
         >
           <Plug size={18} />
           Conectar uma IA
@@ -335,17 +358,11 @@ function ModeSelector({
 function AssistantAvatar() {
   return (
     <div className="mt-0.5 shrink-0">
-      <Logo size={28} />
+      <MalhoHead size={30} />
     </div>
   );
 }
 
 function Thinking() {
-  return (
-    <span className="inline-flex items-center gap-1.5 text-ink-400" aria-label="Pensando">
-      <span className="h-1.5 w-1.5 animate-pulse rounded-full bg-forge-400" />
-      <span className="h-1.5 w-1.5 animate-pulse rounded-full bg-forge-400 [animation-delay:150ms]" />
-      <span className="h-1.5 w-1.5 animate-pulse rounded-full bg-forge-400 [animation-delay:300ms]" />
-    </span>
-  );
+  return <span className="font-display text-ink-400">O Malho está martelando a resposta...</span>;
 }

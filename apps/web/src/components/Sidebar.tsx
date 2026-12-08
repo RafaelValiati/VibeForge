@@ -1,6 +1,6 @@
-import { Brain, MessageSquare, Palette, Plus, Settings, X, Zap } from 'lucide-react';
+import { Brain, Hammer, MessageSquare, Palette, Settings, X, Zap } from 'lucide-react';
 import { PROVIDER_INFO, type Conversation, type SettingsSnapshot } from '@vibeforge/shared';
-import { Logo } from './Logo';
+import { Logo, Wordmark } from './Logo';
 
 interface Props {
   conversations: Conversation[];
@@ -30,9 +30,7 @@ export function Sidebar(props: Props) {
       >
         <div className="flex items-center gap-3 px-5 pt-5 pb-4">
           <Logo />
-          <span className="text-[17px] font-semibold tracking-tight">
-            Vibe<span className="forge-text">Forge</span>
-          </span>
+          <Wordmark />
           <button
             className="ml-auto rounded-lg p-1.5 text-ink-400 hover:bg-ink-800 hover:text-ink-100 md:hidden"
             onClick={props.onClose}
@@ -47,14 +45,14 @@ export function Sidebar(props: Props) {
             onClick={props.onNew}
             className="flex w-full items-center gap-2 rounded-xl border border-ink-700 bg-ink-850 px-3.5 py-2.5 text-sm font-medium text-ink-100 transition hover:border-forge-500/60 hover:bg-ink-800"
           >
-            <Plus size={16} className="text-forge-400" />
+            <Hammer size={15} className="text-forge-500" />
             Nova conversa
           </button>
         </div>
 
         <nav className="mt-4 flex-1 overflow-y-auto px-3 pb-3">
           {conversations.length > 0 && (
-            <p className="px-2 pb-2 text-xs font-medium tracking-wide text-ink-400 uppercase">Projetos e ideias</p>
+            <p className="font-display px-2 pb-2 text-[13px] text-ink-400">Suas conversas</p>
           )}
           <ul className="space-y-0.5">
             {conversations.map((c) => {
