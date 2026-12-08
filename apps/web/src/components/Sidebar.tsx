@@ -1,4 +1,4 @@
-import { Brain, MessageSquare, Plus, Settings, X, Zap } from 'lucide-react';
+import { Brain, MessageSquare, Palette, Plus, Settings, X, Zap } from 'lucide-react';
 import { PROVIDER_INFO, type Conversation, type SettingsSnapshot } from '@vibeforge/shared';
 import { Logo } from './Logo';
 
@@ -15,8 +15,8 @@ interface Props {
 
 export function Sidebar(props: Props) {
   const { conversations, currentId, settings, open } = props;
-  const { fast, smart } = settings.routing;
-  const connected = Boolean(fast || smart);
+  const { fast, smart, frontend } = settings.routing;
+  const connected = Boolean(fast || smart || frontend);
   return (
     <>
       {open && (
@@ -97,6 +97,12 @@ export function Sidebar(props: Props) {
                     <Brain size={12} className="shrink-0 text-violet-300" />
                     {smart ? PROVIDER_INFO[smart].label : <span className="text-ink-400">sem modelo inteligente</span>}
                   </span>
+                  {frontend && (
+                    <span className="flex items-center gap-1.5 truncate text-xs text-ink-300">
+                      <Palette size={12} className="shrink-0 text-sky-300" />
+                      {PROVIDER_INFO[frontend].label}
+                    </span>
+                  )}
                 </>
               ) : (
                 <>

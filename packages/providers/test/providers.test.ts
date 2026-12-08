@@ -3,6 +3,7 @@ import { simulateReadableStream } from 'ai';
 import { describe, expect, it } from 'vitest';
 import {
   EnvOverrideSecretStore,
+  checkModel,
   MemorySecretStore,
   createLanguageModel,
   describeProviderError,
@@ -57,7 +58,7 @@ describe('streamChat', () => {
 
 describe('createLanguageModel', () => {
   it('cria modelos de todos os provedores sem chamar a rede', () => {
-    for (const provider of ['gemini', 'groq', 'openrouter', 'claude'] as const) {
+    for (const provider of ['gemini', 'groq', 'openrouter', 'claude', 'openai', 'v0'] as const) {
       const model = createLanguageModel({ provider, model: 'qualquer-modelo', apiKey: 'chave-falsa' });
       expect(typeof model).toBe('object');
     }
@@ -80,5 +81,36 @@ describe('segredos', () => {
     expect(await store.get('groq')).toBe('da-env');
     expect(await inner.get('groq')).toBe('do-cofre');
     expect(await store.get('gemini')).toBeNull();
+  });
+});
+
+describe('checkModel', () => {
+  it('confirma o modelo e mede o tempo', async () => {
+    const model = new MockLanguageModelV4({
+      doGenerate: async () => ({
+        content: [{ type: 'text', text: 'ok' }],
+        finishReason: { unified: 'stop', raw: undefined },
+        usage: {
+          inputTokens: { total: 1, noCache: 1, cacheRead: undefined, cacheWrite: undefined },
+          outputTokens: { total: 1, text: 1, reasoning: undefined },
+        },
+        warnings: [],
+      }),
+    });
+    const result = await checkModel(model);
+    expect(result.ok).toBe(true);
+    expect(result.latencyMs).toBeGreaterThanOrEqual(0);
+    expect(model.doGenerateCalls[0]?.maxOutputTokens).toBe(16);
+  });
+
+  it('traduz a falha sem lançar erro', async () => {
+    const model = new MockLanguageModelV4({
+      doGenerate: async () => {
+        throw Object.assign(new Error('x'), { statusCode: 401 });
+      },
+    });
+    const result = await checkModel(model);
+    expect(result).toMatchObject({ ok: false });
+    expect(result.error).toMatch(/chave/);
   });
 });

@@ -1,7 +1,7 @@
 import { z } from 'zod';
 
 /** Provedores de modelo suportados na etapa 1. */
-export const PROVIDER_IDS = ['gemini', 'groq', 'openrouter', 'claude'] as const;
+export const PROVIDER_IDS = ['gemini', 'groq', 'openrouter', 'claude', 'openai', 'v0'] as const;
 export type ProviderId = (typeof PROVIDER_IDS)[number];
 export const providerIdSchema = z.enum(PROVIDER_IDS);
 
@@ -38,14 +38,58 @@ export const PROVIDER_INFO: Record<ProviderId, ProviderInfo> = {
     modelHint: 'ID de um modelo Claude, por exemplo claude-sonnet-5-5 (lista em docs.claude.com)',
     paid: true,
   },
+  openai: {
+    label: 'OpenAI (GPT)',
+    keyUrl: 'https://platform.openai.com/api-keys',
+    modelHint: 'ID de um modelo da sua conta, listado em platform.openai.com/docs/models',
+    paid: true,
+  },
+  v0: {
+    label: 'Vercel v0',
+    keyUrl: 'https://v0.dev/chat/settings/keys',
+    modelHint: 'Especialista em interfaces React, por exemplo v0-1.5-md',
+    paid: true,
+  },
 };
 
 export type MessageRole = 'user' | 'assistant';
 
 /** Nível de modelo: rápido (barato, veloz) ou inteligente (forte, caro). */
-export const TIERS = ['fast', 'smart'] as const;
+export const TIERS = ['fast', 'smart', 'frontend'] as const;
 export type Tier = (typeof TIERS)[number];
-export const TIER_LABEL: Record<Tier, string> = { fast: 'Rápido', smart: 'Inteligente' };
+export const TIER_LABEL: Record<Tier, string> = { fast: 'Rápido', smart: 'Inteligente', frontend: 'Especialista em interface' };
+
+export type Skill = 'chat' | 'planning' | 'code' | 'frontend';
+
+/** O que o VibeForge sabe sobre um modelo, a partir do nome (sem gastar cota). */
+export interface ModelProfile {
+  family: string;
+  /** 1 a 5: capacidade de raciocínio. */
+  strength: number;
+  /** 1 a 5: velocidade esperada (substituída pela medida, quando houver). */
+  speed: number;
+  skills: Skill[];
+}
+
+export interface ModelHealth {
+  model: string;
+  ok: boolean;
+  latencyMs: number;
+  error: string | null;
+  checkedAt: number;
+}
+
+/** Histórico real de uso de um modelo. */
+export interface ModelStats {
+  answers: number;
+  failures: number;
+  /** Vezes em que o modelo rápido pediu ajuda ao inteligente. */
+  escalations: number;
+  /** Vezes em que o usuário pediu para refazer uma resposta deste modelo. */
+  redone: number;
+  /** Tempo médio até o primeiro trecho de texto, em ms. */
+  avgFirstTokenMs: number | null;
+}
 
 /** Como o usuário quer que a próxima mensagem seja roteada. */
 export const ROUTING_MODES = ['auto', 'fast', 'smart'] as const;
@@ -79,22 +123,31 @@ export interface ProviderStatus extends ProviderInfo {
   hasKey: boolean;
   /** Habilitado e com chave: pode receber mensagens. */
   ready: boolean;
+  profile: ModelProfile | null;
+  health: ModelHealth | null;
+  stats: ModelStats | null;
 }
 
 /** Qual provedor faz o papel de cada nível. */
 export interface RoutingSettings {
   fast: ProviderId | null;
   smart: ProviderId | null;
+  frontend: ProviderId | null;
+  /** Verdadeiro: o VibeForge remonta o time sozinho quando as IAs mudam. Falso: o usuário escolheu à mão. */
+  auto: boolean;
 }
 
 export const routingSettingsSchema = z.object({
   fast: providerIdSchema.nullable(),
   smart: providerIdSchema.nullable(),
+  frontend: providerIdSchema.nullable().default(null),
 });
 
 export interface SettingsSnapshot {
   providers: ProviderStatus[];
   routing: RoutingSettings;
+  /** Explicação, em linguagem simples, de como o time foi montado. */
+  teamNotes: string[];
 }
 
 export const createConversationSchema = z.object({

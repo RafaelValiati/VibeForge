@@ -1,8 +1,10 @@
 import { createAnthropic } from '@ai-sdk/anthropic';
 import { createGoogle } from '@ai-sdk/google';
 import { createGroq } from '@ai-sdk/groq';
+import { createOpenAI } from '@ai-sdk/openai';
+import { createVercel } from '@ai-sdk/vercel';
 import { createOpenRouter } from '@openrouter/ai-sdk-provider';
-import { streamText, type LanguageModel, type ModelMessage } from 'ai';
+import { generateText, streamText, type LanguageModel, type ModelMessage } from 'ai';
 import type { ProviderId } from '@vibeforge/shared';
 
 export interface ModelConfig {
@@ -23,6 +25,11 @@ export function createLanguageModel({ provider, model, apiKey }: ModelConfig): L
     case 'claude':
       // Chave de API da plataforma da Anthropic (cobrança por uso). Nunca o login da assinatura do Claude.
       return createAnthropic({ apiKey })(model);
+    case 'openai':
+      // Chave de API da plataforma da OpenAI. A assinatura do ChatGPT não vale aqui.
+      return createOpenAI({ apiKey })(model);
+    case 'v0':
+      return createVercel({ apiKey })(model);
   }
 }
 
@@ -74,4 +81,32 @@ export function describeProviderError(error: unknown): string {
   if (status >= 500) return 'O provedor está com problemas no momento. Tente de novo em instantes.';
   if (error instanceof Error && /abort|interrompida/i.test(error.message)) return 'Resposta interrompida.';
   return 'Não foi possível obter resposta do provedor. Verifique a conexão e as configurações.';
+}
+
+export interface ModelCheck {
+  ok: boolean;
+  latencyMs: number;
+  error: string | null;
+}
+
+/**
+ * Teste mínimo: confirma que a chave e o modelo respondem e mede o tempo.
+ * Usa poucos tokens de propósito, para não gastar a cota do usuário.
+ */
+export async function checkModel(model: LanguageModel, timeoutMs = 20_000): Promise<ModelCheck> {
+  const started = performance.now();
+  try {
+    const result = await generateText({
+      model,
+      prompt: 'Responda apenas com a palavra: ok',
+      maxOutputTokens: 16,
+      maxRetries: 0,
+      abortSignal: AbortSignal.timeout(timeoutMs),
+    });
+    const latencyMs = Math.round(performance.now() - started);
+    if (!result.text.trim()) return { ok: false, latencyMs, error: 'O modelo respondeu vazio.' };
+    return { ok: true, latencyMs, error: null };
+  } catch (error) {
+    return { ok: false, latencyMs: Math.round(performance.now() - started), error: describeProviderError(error) };
+  }
 }

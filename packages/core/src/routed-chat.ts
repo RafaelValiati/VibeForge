@@ -20,21 +20,27 @@ export interface ReadyProvider {
 export interface RoutingPlan {
   fast: Candidate[];
   smart: Candidate[];
-  available: { fast: boolean; smart: boolean };
+  frontend: Candidate[];
+  available: { fast: boolean; smart: boolean; frontend: boolean };
 }
 
 /**
  * Monta a ordem de tentativas a partir das escolhas do usuário.
  * Regra de custo: um provedor pago nunca entra como substituto se o usuário não o escolheu como inteligente.
  */
-export function buildPlan(routing: RoutingSettings, ready: ReadyProvider[]): RoutingPlan {
+export function buildPlan(routing: Pick<RoutingSettings, 'fast' | 'smart'> & { frontend?: ProviderId | null }, ready: ReadyProvider[]): RoutingPlan {
   const byId = new Map(ready.map((p) => [p.id, p]));
   const as = (tier: Tier, p: ReadyProvider): Candidate => ({ tier, provider: p.id, model: p.model, label: p.label });
 
+  const frontendPrimary = routing.frontend ? byId.get(routing.frontend) : undefined;
   const smartPrimary = routing.smart ? byId.get(routing.smart) : undefined;
-  const fastPrimary = (routing.fast ? byId.get(routing.fast) : undefined) ?? ready.find((p) => !p.paid && p.id !== smartPrimary?.id);
+  const fastPrimary =
+    (routing.fast ? byId.get(routing.fast) : undefined) ??
+    ready.find((p) => !p.paid && p.id !== smartPrimary?.id && p.id !== frontendPrimary?.id);
 
-  const freeOthers = (exclude: (ProviderId | undefined)[]) => ready.filter((p) => !p.paid && !exclude.includes(p.id));
+  // Especialistas nunca entram como substitutos gerais.
+  const freeOthers = (exclude: (ProviderId | undefined)[]) =>
+    ready.filter((p) => !p.paid && !exclude.includes(p.id) && p.id !== frontendPrimary?.id);
 
   const fast: Candidate[] = [];
   if (fastPrimary) {
@@ -51,7 +57,15 @@ export function buildPlan(routing: RoutingSettings, ready: ReadyProvider[]): Rou
     for (const c of fast) if (c.provider !== smartPrimary.id) smart.push({ ...c, tier: 'fast' });
   }
 
-  return { fast, smart, available: { fast: fast.length > 0, smart: smart.length > 0 } };
+  // Sem o especialista, o pedido de interface vai para o inteligente (ou para quem estiver disponível).
+  const frontend: Candidate[] = frontendPrimary ? [as('frontend', frontendPrimary), ...(smart.length ? smart : fast)] : [];
+
+  return {
+    fast,
+    smart,
+    frontend,
+    available: { fast: fast.length > 0, smart: smart.length > 0, frontend: frontend.length > 0 },
+  };
 }
 
 /** Lembra provedores que recusaram por cota, para pular direto para o próximo nas mensagens seguintes. */
@@ -80,6 +94,8 @@ export const TRIAGE_INSTRUCTIONS = `TRIAGEM: você é o modelo rápido do VibeFo
 
 export type RoutedEvent =
   | { type: 'route'; candidate: Candidate; reason: string }
+  /** Resultado de uma tentativa que não virou a resposta final (para o histórico de desempenho). */
+  | { type: 'outcome'; candidate: Candidate; outcome: 'failed' | 'escalated' }
   | { type: 'notice'; message: string }
   | { type: 'delta'; text: string };
 
@@ -125,7 +141,8 @@ export async function* runRoutedChat(options: RunRoutedChatOptions): AsyncGenera
   const { plan, cooldowns, signal } = options;
   let reason = options.decision.reason;
   let triage = options.decision.triage && plan.available.smart;
-  let queue = cooldowns.order(options.decision.tier === 'smart' ? plan.smart : plan.fast);
+  const initial = { fast: plan.fast, smart: plan.smart, frontend: plan.frontend }[options.decision.tier];
+  let queue = cooldowns.order(initial);
   let lastError: unknown = new Error('Nenhum modelo disponível.');
 
   for (let i = 0; i < queue.length; i++) {
@@ -176,6 +193,7 @@ export async function* runRoutedChat(options: RunRoutedChatOptions): AsyncGenera
       if (signal.aborted) throw error;
       if (text) throw error; // o usuário já está lendo: não dá para trocar de modelo no meio
       lastError = error;
+      yield { type: 'outcome', candidate, outcome: 'failed' };
       const wait = cooldownFor(error);
       if (wait) cooldowns.mark(candidate.provider, wait);
       const next = queue[i + 1];
@@ -192,6 +210,7 @@ export async function* runRoutedChat(options: RunRoutedChatOptions): AsyncGenera
     attempt.abort();
 
     if (escalate) {
+      yield { type: 'outcome', candidate, outcome: 'escalated' };
       triage = false;
       reason = 'o modelo rápido pediu ajuda ao inteligente';
       queue = cooldowns.order(plan.smart);

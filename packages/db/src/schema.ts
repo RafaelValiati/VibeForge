@@ -56,7 +56,7 @@ export const messages = sqliteTable(
     content: text('content').notNull(),
     provider: text('provider'),
     model: text('model'),
-    tier: text('tier', { enum: ['fast', 'smart'] }),
+    tier: text('tier', { enum: ['fast', 'smart', 'frontend'] }),
     routeReason: text('route_reason'),
     createdAt: createdAt(),
   },
@@ -93,7 +93,51 @@ export const routingSettings = sqliteTable(
       .references(() => users.id),
     fastProvider: text('fast_provider'),
     smartProvider: text('smart_provider'),
+    frontendProvider: text('frontend_provider'),
+    /** Verdadeiro: o time é remontado automaticamente quando as IAs mudam. */
+    auto: integer('auto', { mode: 'boolean' }).notNull().default(true),
     updatedAt: integer('updated_at', { mode: 'number' }).notNull(),
   },
   (t) => [primaryKey({ columns: [t.workspaceId, t.userId] })],
+);
+
+/** Resultado do último teste rápido de cada provedor (chave e modelo funcionando, tempo de resposta). */
+export const providerHealth = sqliteTable(
+  'provider_health',
+  {
+    workspaceId: text('workspace_id')
+      .notNull()
+      .references(() => workspaces.id),
+    userId: text('user_id')
+      .notNull()
+      .references(() => users.id),
+    provider: text('provider').notNull(),
+    model: text('model').notNull(),
+    ok: integer('ok', { mode: 'boolean' }).notNull(),
+    latencyMs: integer('latency_ms').notNull(),
+    error: text('error'),
+    checkedAt: integer('checked_at', { mode: 'number' }).notNull(),
+  },
+  (t) => [primaryKey({ columns: [t.workspaceId, t.userId, t.provider] })],
+);
+
+/** Histórico de uso de cada modelo: base para o time se ajustar sozinho. Não guarda conteúdo de mensagens. */
+export const modelUsage = sqliteTable(
+  'model_usage',
+  {
+    id: integer('id').primaryKey({ autoIncrement: true }),
+    workspaceId: text('workspace_id')
+      .notNull()
+      .references(() => workspaces.id),
+    userId: text('user_id')
+      .notNull()
+      .references(() => users.id),
+    provider: text('provider').notNull(),
+    model: text('model').notNull(),
+    tier: text('tier').notNull(),
+    outcome: text('outcome', { enum: ['answered', 'failed', 'escalated', 'redone'] }).notNull(),
+    firstTokenMs: integer('first_token_ms'),
+    createdAt: createdAt(),
+  },
+  (t) => [index('usage_by_model').on(t.workspaceId, t.userId, t.provider, t.model)],
 );

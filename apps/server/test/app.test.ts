@@ -150,7 +150,7 @@ describe('provedor pago (Claude)', () => {
     const claude = ok.json().providers.find((p: { id: string }) => p.id === 'claude');
     expect(claude).toMatchObject({ paid: true, ready: true, hasKey: true });
     // pago vira o inteligente automaticamente, nunca o rápido
-    expect(ok.json().routing).toEqual({ fast: null, smart: 'claude' });
+    expect(ok.json().routing).toEqual({ fast: null, smart: 'claude', frontend: null, auto: true });
   });
 
   it('permite salvar desativado sem confirmação', async () => {
@@ -241,7 +241,7 @@ describe('roteamento automático', () => {
 
   it('configura gratuito como rápido e pago como inteligente sozinho', async () => {
     const res = await app.inject({ url: '/api/settings', headers: auth });
-    expect(res.json().routing).toEqual({ fast: 'gemini', smart: 'claude' });
+    expect(res.json().routing).toMatchObject({ fast: 'gemini', smart: 'claude', auto: true });
   });
 
   it('saudação vai para o rápido, sem instrução de triagem', async () => {
@@ -303,5 +303,101 @@ describe('título da conversa', () => {
     await say(conv.id, 'Quero um site para minha padaria');
     list = (await app.inject({ url: '/api/conversations', headers: auth })).json();
     expect(list[0].title).toBe('Quero um site para minha padaria');
+  });
+});
+
+function generatingModel(text: string) {
+  return new MockLanguageModelV4({
+    doGenerate: async () => ({
+      content: [{ type: 'text', text }],
+      finishReason: { unified: 'stop', raw: undefined },
+      usage: {
+        inputTokens: { total: 1, noCache: 1, cacheRead: undefined, cacheWrite: undefined },
+        outputTokens: { total: 1, text: 1, reasoning: undefined },
+      },
+      warnings: [],
+    }),
+    doStream: async () => ({
+      stream: simulateReadableStream({
+        chunks: [
+          { type: 'text-start', id: 't' },
+          { type: 'text-delta', id: 't', delta: text },
+          { type: 'text-end', id: 't' },
+          {
+            type: 'finish',
+            finishReason: { unified: 'stop', raw: undefined },
+            usage: {
+              inputTokens: { total: 1, noCache: 1, cacheRead: undefined, cacheWrite: undefined },
+              outputTokens: { total: 1, text: 1, reasoning: undefined },
+            },
+          },
+        ],
+      }),
+    }),
+  });
+}
+
+describe('time automático', () => {
+  const settings = async () => (await app.inject({ url: '/api/settings', headers: auth })).json();
+  const provider = async (id: string) => (await settings()).providers.find((p: { id: string }) => p.id === id);
+
+  it('teste rápido guarda saúde e tempo; modelo que falha sai do time', async () => {
+    await connectGemini();
+    await connectClaude();
+    models = { gemini: generatingModel('ok') };
+    models.claude = new MockLanguageModelV4({
+      doGenerate: async () => {
+        throw Object.assign(new Error('x'), { statusCode: 401 });
+      },
+    });
+    await app.inject({ method: 'POST', url: '/api/providers/gemini/check', headers: auth });
+    const res = await app.inject({ method: 'POST', url: '/api/providers/claude/check', headers: auth });
+    const snap = res.json();
+    expect(snap.providers.find((p: { id: string }) => p.id === 'gemini').health).toMatchObject({ ok: true });
+    expect(snap.providers.find((p: { id: string }) => p.id === 'claude').health).toMatchObject({ ok: false });
+    expect(snap.routing).toMatchObject({ fast: 'gemini', smart: null });
+    expect(snap.teamNotes.join(' ')).toMatch(/falhou no teste/);
+  });
+
+  it('registra o histórico de uso e as respostas refeitas', async () => {
+    await connectGemini();
+    await connectClaude();
+    models = { gemini: streamingModel(['oi']), claude: streamingModel(['olá']) };
+    const conv = await newConversation();
+    await say(conv.id, 'oi');
+    await app.inject({ method: 'POST', url: `/api/conversations/${conv.id}/regenerate`, headers: auth, payload: {} });
+    expect((await provider('gemini')).stats).toMatchObject({ answers: 1, redone: 1 });
+    expect((await provider('claude')).stats).toMatchObject({ answers: 1, redone: 0 });
+  });
+
+  it('escolha manual desliga o automático; "montar automaticamente" religa', async () => {
+    await connectGemini();
+    await connectClaude();
+    const manual = await app.inject({
+      method: 'PUT',
+      url: '/api/routing',
+      headers: auth,
+      payload: { fast: 'claude', smart: 'gemini', frontend: null },
+    });
+    expect(manual.json().routing).toEqual({ fast: 'claude', smart: 'gemini', frontend: null, auto: false });
+    const auto = await app.inject({ method: 'POST', url: '/api/team/auto', headers: auth });
+    expect(auto.json().routing).toEqual({ fast: 'gemini', smart: 'claude', frontend: null, auto: true });
+  });
+
+  it('pedido de tela vai para o especialista v0', async () => {
+    await connectGemini();
+    await connectClaude();
+    await app.inject({
+      method: 'PUT',
+      url: '/api/providers/v0',
+      headers: auth,
+      payload: { enabled: true, model: 'v0-1.5-md', apiKey: 'k', paidAcknowledged: true },
+    });
+    models = { gemini: streamingModel(['g']), claude: streamingModel(['c']), v0: streamingModel(['<Login />']) };
+    expect((await settings()).routing.frontend).toBe('v0');
+    const conv = await newConversation();
+    const events = await say(conv.id, 'Cria uma tela de login em React com Tailwind');
+    expect(events.find((e) => e.type === 'route')).toMatchObject({ tier: 'frontend', provider: 'v0' });
+    expect(textOf(events)).toBe('<Login />');
   });
 });

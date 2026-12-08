@@ -61,3 +61,21 @@ describe('decideRoute', () => {
     expect(route('oi', { available: { fast: false, smart: true } })).toMatchObject({ tier: 'smart', triage: false });
   });
 });
+
+describe('especialista em interface', () => {
+  it('pedido de construir tela vai para o especialista quando ele existe', () => {
+    expect(route('Cria uma tela de login bonita em React', { available: { fast: true, smart: true, frontend: true } })).toEqual({
+      tier: 'frontend',
+      reason: 'pedido de interface para o especialista',
+      triage: false,
+    });
+  });
+
+  it('sem especialista, o mesmo pedido vai para o inteligente', () => {
+    expect(route('Cria uma tela de login bonita em React').tier).toBe('smart');
+  });
+
+  it('pergunta simples sobre CSS não gasta o especialista pago', () => {
+    expect(route('o que é css?', { available: { fast: true, smart: true, frontend: true } }).tier).toBe('fast');
+  });
+});

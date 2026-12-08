@@ -47,10 +47,10 @@ describe('Store', () => {
   });
 
   it('guarda o roteamento e o nível de cada resposta', async () => {
-    expect(await store.getRouting(LOCAL_ACTOR)).toEqual({ fast: null, smart: null });
-    await store.saveRouting(LOCAL_ACTOR, { fast: 'groq', smart: 'claude' });
-    await store.saveRouting(LOCAL_ACTOR, { fast: 'gemini', smart: 'claude' });
-    expect(await store.getRouting(LOCAL_ACTOR)).toEqual({ fast: 'gemini', smart: 'claude' });
+    expect(await store.getRouting(LOCAL_ACTOR)).toEqual({ fast: null, smart: null, frontend: null, auto: true });
+    await store.saveRouting(LOCAL_ACTOR, { fast: 'groq', smart: 'claude', frontend: null, auto: true });
+    await store.saveRouting(LOCAL_ACTOR, { fast: 'gemini', smart: 'claude', frontend: 'v0', auto: false });
+    expect(await store.getRouting(LOCAL_ACTOR)).toEqual({ fast: 'gemini', smart: 'claude', frontend: 'v0', auto: false });
 
     const conv = await store.createConversation(LOCAL_ACTOR);
     const msg = await store.addMessage(LOCAL_ACTOR, {
@@ -63,6 +63,22 @@ describe('Store', () => {
     expect((await store.listMessages(LOCAL_ACTOR, conv.id))[0]).toMatchObject({ tier: 'smart', routeReason: 'código na mensagem' });
     await store.deleteMessage(LOCAL_ACTOR, conv.id, msg.id);
     expect(await store.listMessages(LOCAL_ACTOR, conv.id)).toEqual([]);
+  });
+
+  it('guarda saúde e histórico de uso dos modelos', async () => {
+    await store.saveHealth(LOCAL_ACTOR, 'groq', { model: 'm', ok: true, latencyMs: 420, error: null, checkedAt: 1 });
+    expect((await store.listHealth(LOCAL_ACTOR)).get('groq')).toMatchObject({ ok: true, latencyMs: 420 });
+
+    for (const ms of [200, 400]) await store.recordUsage(LOCAL_ACTOR, { provider: 'groq', model: 'm', tier: 'fast', outcome: 'answered', firstTokenMs: ms });
+    await store.recordUsage(LOCAL_ACTOR, { provider: 'groq', model: 'm', tier: 'fast', outcome: 'escalated' });
+    await store.recordUsage(LOCAL_ACTOR, { provider: 'groq', model: 'm', tier: 'fast', outcome: 'redone' });
+    expect((await store.usageStats(LOCAL_ACTOR)).get('groq:m')).toEqual({
+      answers: 2,
+      failures: 0,
+      escalations: 1,
+      redone: 1,
+      avgFirstTokenMs: 300,
+    });
   });
 
   it('reabre o mesmo arquivo sem perder dados', async () => {
