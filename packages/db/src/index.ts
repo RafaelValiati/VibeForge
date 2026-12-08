@@ -7,7 +7,7 @@ import { and, asc, desc, eq } from 'drizzle-orm';
 import { drizzle, type LibSQLDatabase } from 'drizzle-orm/libsql';
 import { migrate } from 'drizzle-orm/libsql/migrator';
 import type { SQLiteColumn } from 'drizzle-orm/sqlite-core';
-import type { ChatMessage, Conversation, MessageRole, ProviderId } from '@vibeforge/shared';
+import type { ChatMessage, Conversation, MessageRole, ProviderId, RoutingSettings, Tier } from '@vibeforge/shared';
 import * as schema from './schema.js';
 
 export { schema };
@@ -26,7 +26,6 @@ export interface ProviderSettingsRow {
   provider: ProviderId;
   enabled: boolean;
   model: string;
-  active: boolean;
 }
 
 const conversationColumns = {
@@ -43,6 +42,8 @@ const messageColumns = {
   content: schema.messages.content,
   provider: schema.messages.provider,
   model: schema.messages.model,
+  tier: schema.messages.tier,
+  routeReason: schema.messages.routeReason,
   createdAt: schema.messages.createdAt,
 };
 
@@ -137,6 +138,8 @@ export class Store {
       content: string;
       provider?: ProviderId | null;
       model?: string | null;
+      tier?: Tier | null;
+      routeReason?: string | null;
     },
   ): Promise<ChatMessage> {
     const message: ChatMessage = {
@@ -146,6 +149,8 @@ export class Store {
       content: input.content,
       provider: input.provider ?? null,
       model: input.model ?? null,
+      tier: input.tier ?? null,
+      routeReason: input.routeReason ?? null,
       createdAt: Date.now(),
     };
     await this.db.batch([
@@ -160,6 +165,18 @@ export class Store {
     return message;
   }
 
+  async deleteMessage(actor: Actor, conversationId: string, id: string): Promise<void> {
+    await this.db
+      .delete(schema.messages)
+      .where(
+        and(
+          owned(schema.messages, actor),
+          eq(schema.messages.conversationId, conversationId),
+          eq(schema.messages.id, id),
+        ),
+      );
+  }
+
   // ---------- Provedores ----------
 
   async listProviderSettings(actor: Actor): Promise<ProviderSettingsRow[]> {
@@ -168,17 +185,15 @@ export class Store {
         provider: schema.providerSettings.provider,
         enabled: schema.providerSettings.enabled,
         model: schema.providerSettings.model,
-        active: schema.providerSettings.active,
       })
       .from(schema.providerSettings)
       .where(owned(schema.providerSettings, actor));
     return rows as ProviderSettingsRow[];
   }
 
-  /** Salva a configuração. Se `active` for verdadeiro, este passa a ser o único provedor ativo do usuário. */
   async saveProviderSettings(actor: Actor, row: ProviderSettingsRow): Promise<void> {
     const now = Date.now();
-    const upsert = this.db
+    await this.db
       .insert(schema.providerSettings)
       .values({ ...row, workspaceId: actor.workspaceId, userId: actor.userId, updatedAt: now })
       .onConflictDoUpdate({
@@ -187,19 +202,36 @@ export class Store {
           schema.providerSettings.userId,
           schema.providerSettings.provider,
         ],
-        set: { enabled: row.enabled, model: row.model, active: row.active, updatedAt: now },
+        set: { enabled: row.enabled, model: row.model, updatedAt: now },
       });
-    if (row.active) {
-      await this.db.batch([
-        this.db
-          .update(schema.providerSettings)
-          .set({ active: false, updatedAt: now })
-          .where(owned(schema.providerSettings, actor)),
-        upsert,
-      ]);
-    } else {
-      await upsert;
-    }
+  }
+
+  // ---------- Roteamento ----------
+
+  async getRouting(actor: Actor): Promise<RoutingSettings> {
+    const rows = await this.db
+      .select({ fast: schema.routingSettings.fastProvider, smart: schema.routingSettings.smartProvider })
+      .from(schema.routingSettings)
+      .where(owned(schema.routingSettings, actor))
+      .limit(1);
+    return { fast: (rows[0]?.fast as ProviderId | null) ?? null, smart: (rows[0]?.smart as ProviderId | null) ?? null };
+  }
+
+  async saveRouting(actor: Actor, routing: RoutingSettings): Promise<void> {
+    const now = Date.now();
+    await this.db
+      .insert(schema.routingSettings)
+      .values({
+        workspaceId: actor.workspaceId,
+        userId: actor.userId,
+        fastProvider: routing.fast,
+        smartProvider: routing.smart,
+        updatedAt: now,
+      })
+      .onConflictDoUpdate({
+        target: [schema.routingSettings.workspaceId, schema.routingSettings.userId],
+        set: { fastProvider: routing.fast, smartProvider: routing.smart, updatedAt: now },
+      });
   }
 }
 

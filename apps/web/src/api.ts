@@ -5,7 +5,9 @@ import {
   type Conversation,
   type ProviderId,
   type ProviderSettingsInput,
-  type ProviderStatus,
+  type RoutingMode,
+  type RoutingSettings,
+  type SettingsSnapshot,
 } from '@vibeforge/shared';
 
 const token = document.querySelector<HTMLMetaElement>('meta[name="vibeforge-token"]')?.content ?? '';
@@ -40,27 +42,37 @@ export const api = {
   listConversations: () => request<Conversation[]>('/api/conversations'),
   createConversation: () => request<Conversation>('/api/conversations', { method: 'POST', body: '{}' }),
   listMessages: (id: string) => request<ChatMessage[]>(`/api/conversations/${encodeURIComponent(id)}/messages`),
-  listProviders: () => request<ProviderStatus[]>('/api/providers'),
+  getSettings: () => request<SettingsSnapshot>('/api/settings'),
   saveProvider: (id: ProviderId, input: ProviderSettingsInput) =>
-    request<ProviderStatus[]>(`/api/providers/${id}`, { method: 'PUT', body: JSON.stringify(input) }),
+    request<SettingsSnapshot>(`/api/providers/${id}`, { method: 'PUT', body: JSON.stringify(input) }),
+  saveRouting: (routing: RoutingSettings) =>
+    request<SettingsSnapshot>('/api/routing', { method: 'PUT', body: JSON.stringify(routing) }),
 };
 
-/** Envia uma mensagem e chama `onEvent` para cada evento transmitido pelo servidor. */
-export async function sendMessage(
-  conversationId: string,
-  content: string,
+export type ChatRequest =
+  | { kind: 'message'; conversationId: string; content: string; mode: RoutingMode }
+  | { kind: 'regenerate'; conversationId: string; mode: RoutingMode };
+
+/** Envia uma mensagem (ou pede outra resposta) e chama `onEvent` para cada evento transmitido pelo servidor. */
+export async function streamChat(
+  req: ChatRequest,
   onEvent: (event: ChatStreamEvent) => void,
   signal: AbortSignal,
 ): Promise<void> {
+  const base = `/api/conversations/${encodeURIComponent(req.conversationId)}`;
+  const [path, body] =
+    req.kind === 'message'
+      ? [`${base}/messages`, { content: req.content, mode: req.mode }]
+      : [`${base}/regenerate`, { mode: req.mode }];
   let res: Response;
   try {
-    res = await fetch(`/api/conversations/${encodeURIComponent(conversationId)}/messages`, {
+    res = await fetch(path, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json', [TOKEN_HEADER]: token },
-      body: JSON.stringify({ content }),
+      body: JSON.stringify(body),
       signal,
     });
-  } catch (error) {
+  } catch {
     if (signal.aborted) return;
     throw new ApiError('Sem conexão com o servidor do VibeForge. Ele está rodando?', 0);
   }

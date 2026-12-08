@@ -1,6 +1,14 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import type { ChatMessage, Conversation, ProviderStatus } from '@vibeforge/shared';
-import { api, sendMessage } from './api';
+import type {
+  ChatMessage,
+  ChatStreamEvent,
+  Conversation,
+  ProviderId,
+  RoutingMode,
+  SettingsSnapshot,
+  Tier,
+} from '@vibeforge/shared';
+import { api, streamChat, type ChatRequest } from './api';
 import { ChatView } from './components/ChatView';
 import { SettingsDialog } from './components/SettingsDialog';
 import { Sidebar } from './components/Sidebar';
@@ -8,31 +16,57 @@ import { Sidebar } from './components/Sidebar';
 export interface StreamingState {
   id: string;
   text: string;
+  /** Resposta que será substituída (ao gerar de novo); fica escondida enquanto a nova chega. */
+  replacedMessageId: string | null;
+  route: { tier: Tier; provider: ProviderId; model: string; reason: string } | null;
+  notices: string[];
+}
+
+const MODE_KEY = 'vibeforge.mode';
+
+function loadMode(): RoutingMode {
+  try {
+    const saved = localStorage.getItem(MODE_KEY);
+    return saved === 'fast' || saved === 'smart' ? saved : 'auto';
+  } catch {
+    return 'auto';
+  }
 }
 
 export function App() {
   const [conversations, setConversations] = useState<Conversation[]>([]);
   const [currentId, setCurrentId] = useState<string | null>(null);
   const [messages, setMessages] = useState<ChatMessage[]>([]);
-  const [providers, setProviders] = useState<ProviderStatus[]>([]);
+  const [settings, setSettings] = useState<SettingsSnapshot>({ providers: [], routing: { fast: null, smart: null } });
   const [streaming, setStreaming] = useState<StreamingState | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [sidebarOpen, setSidebarOpen] = useState(false);
+  const [mode, setModeState] = useState<RoutingMode>(loadMode);
   const abortRef = useRef<AbortController | null>(null);
   const streamingRef = useRef<StreamingState | null>(null);
 
-  const activeProvider = providers.find((p) => p.active && p.enabled && p.hasKey) ?? null;
+  const hasProvider = settings.providers.some((p) => p.ready);
+  const hasSmart = Boolean(settings.routing.smart);
+
+  const setMode = useCallback((next: RoutingMode) => {
+    setModeState(next);
+    try {
+      localStorage.setItem(MODE_KEY, next);
+    } catch {
+      // preferência só desta sessão
+    }
+  }, []);
 
   const refreshConversations = useCallback(async () => {
     setConversations(await api.listConversations());
   }, []);
 
   useEffect(() => {
-    Promise.all([api.listConversations(), api.listProviders()])
-      .then(([convs, provs]) => {
+    Promise.all([api.listConversations(), api.getSettings()])
+      .then(([convs, snapshot]) => {
         setConversations(convs);
-        setProviders(provs);
+        setSettings(snapshot);
         if (convs[0]) setCurrentId(convs[0].id);
       })
       .catch((e: Error) => setError(e.message));
@@ -61,70 +95,106 @@ export function App() {
     setSidebarOpen(false);
   }, []);
 
-  const send = useCallback(
-    async (content: string) => {
-      setError(null);
-      let conversationId = currentId;
+  const update = (next: StreamingState | null) => {
+    streamingRef.current = next;
+    setStreaming(next);
+  };
+
+  const onEvent = useCallback(
+    (event: ChatStreamEvent) => {
+      const current = streamingRef.current;
+      switch (event.type) {
+        case 'start':
+          if (event.userMessage) {
+            const userMessage = event.userMessage;
+            setMessages((list) => [...list, userMessage]);
+            void refreshConversations();
+          }
+          update({ id: event.assistantMessageId, text: '', replacedMessageId: event.replacedMessageId, route: null, notices: [] });
+          break;
+        case 'route':
+          // Uma nova rota recomeça a resposta (escalada ou troca de provedor).
+          if (current) update({ ...current, text: '', route: { tier: event.tier, provider: event.provider, model: event.model, reason: event.reason } });
+          break;
+        case 'notice':
+          if (current) update({ ...current, notices: [...current.notices, event.message] });
+          break;
+        case 'delta':
+          if (current) update({ ...current, text: current.text + event.text });
+          break;
+        case 'done':
+          setMessages((list) => [...list.filter((m) => m.id !== current?.replacedMessageId), event.message]);
+          update(null);
+          break;
+        case 'error':
+          update(null);
+          setError(event.message);
+          break;
+      }
+    },
+    [refreshConversations],
+  );
+
+  const run = useCallback(
+    async (request: ChatRequest) => {
+      const controller = new AbortController();
+      abortRef.current = controller;
       try {
-        if (!conversationId) {
-          const created = await api.createConversation();
-          conversationId = created.id;
-          setCurrentId(created.id);
-          setConversations((list) => [created, ...list]);
-        }
-        const controller = new AbortController();
-        abortRef.current = controller;
-        const targetId = conversationId;
-        await sendMessage(
-          targetId,
-          content,
-          (event) => {
-            if (event.type === 'start') {
-              setMessages((list) => [...list, event.userMessage]);
-              streamingRef.current = { id: event.assistantMessageId, text: '' };
-              void refreshConversations();
-            } else if (event.type === 'delta' && streamingRef.current) {
-              streamingRef.current = { ...streamingRef.current, text: streamingRef.current.text + event.text };
-            } else if (event.type === 'done') {
-              setMessages((list) => [...list, event.message]);
-              streamingRef.current = null;
-            } else if (event.type === 'error') {
-              streamingRef.current = null;
-              setError(event.message);
-            }
-            setStreaming(streamingRef.current);
-          },
-          controller.signal,
-        );
-        // Ao interromper, o que já chegou continua visível, mas não é salvo no servidor.
+        await streamChat(request, onEvent, controller.signal);
+        // Interrompida: o que já chegou continua visível, mas não é salvo no servidor.
         const partial = streamingRef.current;
         if (partial?.text) {
           setMessages((list) => [
             ...list,
             {
               id: partial.id,
-              conversationId: targetId,
+              conversationId: request.conversationId,
               role: 'assistant',
               content: `${partial.text}\n\n_(resposta interrompida)_`,
-              provider: null,
-              model: null,
+              provider: partial.route?.provider ?? null,
+              model: partial.route?.model ?? null,
+              tier: partial.route?.tier ?? null,
+              routeReason: null,
               createdAt: Date.now(),
             },
           ]);
         }
-        streamingRef.current = null;
-        setStreaming(null);
-        await refreshConversations();
       } catch (e) {
-        streamingRef.current = null;
-        setStreaming(null);
         setError((e as Error).message);
       } finally {
+        update(null);
         abortRef.current = null;
+        void refreshConversations();
       }
     },
-    [currentId, refreshConversations],
+    [onEvent, refreshConversations],
   );
+
+  const send = useCallback(
+    async (content: string) => {
+      setError(null);
+      let conversationId = currentId;
+      if (!conversationId) {
+        try {
+          const created = await api.createConversation();
+          conversationId = created.id;
+          setCurrentId(created.id);
+          setConversations((list) => [created, ...list]);
+        } catch (e) {
+          setError((e as Error).message);
+          return;
+        }
+      }
+      await run({ kind: 'message', conversationId, content, mode });
+    },
+    [currentId, mode, run],
+  );
+
+  const regenerate = useCallback(async () => {
+    if (!currentId) return;
+    setError(null);
+    await run({ kind: 'regenerate', conversationId: currentId, mode: 'smart' });
+  }, [currentId, run]);
 
   const stop = useCallback(() => abortRef.current?.abort(), []);
 
@@ -133,7 +203,7 @@ export function App() {
       <Sidebar
         conversations={conversations}
         currentId={currentId}
-        activeProvider={activeProvider}
+        settings={settings}
         open={sidebarOpen}
         onClose={() => setSidebarOpen(false)}
         onSelect={(id) => {
@@ -148,19 +218,19 @@ export function App() {
         messages={messages}
         streaming={streaming}
         error={error}
-        hasProvider={Boolean(activeProvider)}
+        hasProvider={hasProvider}
+        hasSmart={hasSmart}
+        mode={mode}
+        onModeChange={setMode}
         onSend={send}
+        onRegenerate={regenerate}
         onStop={stop}
         onDismissError={() => setError(null)}
         onOpenSettings={() => setSettingsOpen(true)}
         onOpenSidebar={() => setSidebarOpen(true)}
       />
       {settingsOpen && (
-        <SettingsDialog
-          providers={providers}
-          onClose={() => setSettingsOpen(false)}
-          onSaved={setProviders}
-        />
+        <SettingsDialog settings={settings} onClose={() => setSettingsOpen(false)} onSaved={setSettings} />
       )}
     </div>
   );

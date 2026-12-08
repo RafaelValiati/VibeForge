@@ -1,17 +1,22 @@
-import { AlertTriangle, ArrowUp, Menu, Plug, Square, X } from 'lucide-react';
+import { AlertTriangle, ArrowUp, Brain, Check, Copy, Info, Menu, Plug, RefreshCw, Sparkles, Square, X, Zap } from 'lucide-react';
 import { useEffect, useRef, useState, type KeyboardEvent } from 'react';
 import Markdown from 'react-markdown';
 import remarkGfm from 'remark-gfm';
-import { PROVIDER_INFO, type ChatMessage } from '@vibeforge/shared';
+import type { ChatMessage, RoutingMode } from '@vibeforge/shared';
 import type { StreamingState } from '../App';
 import { Logo } from './Logo';
+import { TierBadge } from './TierBadge';
 
 interface Props {
   messages: ChatMessage[];
   streaming: StreamingState | null;
   error: string | null;
   hasProvider: boolean;
+  hasSmart: boolean;
+  mode: RoutingMode;
+  onModeChange: (mode: RoutingMode) => void;
   onSend: (content: string) => void;
+  onRegenerate: () => void;
   onStop: () => void;
   onDismissError: () => void;
   onOpenSettings: () => void;
@@ -25,7 +30,7 @@ const SUGGESTIONS = [
 ];
 
 export function ChatView(props: Props) {
-  const { messages, streaming, error, hasProvider } = props;
+  const { messages, streaming, error, hasProvider, hasSmart } = props;
   const [draft, setDraft] = useState('');
   const bottomRef = useRef<HTMLDivElement>(null);
   const inputRef = useRef<HTMLTextAreaElement>(null);
@@ -78,18 +83,38 @@ export function ChatView(props: Props) {
             <EmptyState hasProvider={hasProvider} onPick={submit} onOpenSettings={props.onOpenSettings} />
           ) : (
             <ol className="space-y-8" aria-live="polite">
-              {messages.map((m) => (
-                <MessageItem key={m.id} message={m} />
-              ))}
+              {messages
+                .filter((m) => m.id !== streaming?.replacedMessageId)
+                .map((m, i, list) => (
+                  <MessageItem
+                    key={m.id}
+                    message={m}
+                    canUpgrade={!busy && hasSmart && i === list.length - 1 && m.role === 'assistant' && m.tier === 'fast'}
+                    onUpgrade={props.onRegenerate}
+                  />
+                ))}
               {streaming && (
                 <li className="flex gap-4">
                   <AssistantAvatar />
-                  <div className="prose-chat min-w-0 flex-1 text-ink-100">
-                    {streaming.text ? (
-                      <Markdown remarkPlugins={[remarkGfm]}>{streaming.text}</Markdown>
-                    ) : (
-                      <Thinking />
+                  <div className="min-w-0 flex-1">
+                    {streaming.route && (
+                      <div className="mb-2">
+                        <TierBadge tier={streaming.route.tier} provider={streaming.route.provider} reason={streaming.route.reason} live />
+                      </div>
                     )}
+                    {streaming.notices.map((n, i) => (
+                      <p key={i} className="mb-2 flex items-start gap-1.5 text-xs text-ink-400">
+                        <Info size={13} className="mt-px shrink-0" />
+                        {n}
+                      </p>
+                    ))}
+                    <div className="prose-chat text-ink-100">
+                      {streaming.text ? (
+                        <Markdown remarkPlugins={[remarkGfm]}>{streaming.text}</Markdown>
+                      ) : (
+                        <Thinking />
+                      )}
+                    </div>
                   </div>
                 </li>
               )}
@@ -125,11 +150,10 @@ export function ChatView(props: Props) {
             onKeyDown={onKeyDown}
             disabled={!hasProvider}
             placeholder={hasProvider ? 'Conte sua ideia ou faça uma pergunta...' : 'Conecte uma IA para começar'}
-            className="block max-h-[220px] w-full resize-none bg-transparent px-3 py-2.5 text-[15px] leading-relaxed text-ink-100 placeholder:text-ink-400 focus:outline-none disabled:cursor-not-allowed"
+            className="block max-h-[220px] w-full resize-none bg-transparent px-3 py-2.5 text-[15px] leading-relaxed text-ink-100 placeholder:text-ink-400 focus:outline-none focus-visible:outline-none disabled:cursor-not-allowed"
           />
-          <div className="flex items-center justify-between px-2 pt-1">
-            <span className="hidden text-xs text-ink-400 sm:inline">Enter envia · Shift+Enter quebra linha</span>
-            <span className="sm:hidden" />
+          <div className="flex items-center justify-between gap-2 px-1 pt-1">
+            <ModeSelector mode={props.mode} onChange={props.onModeChange} hasSmart={hasSmart} />
             {busy ? (
               <button
                 onClick={props.onStop}
@@ -201,7 +225,15 @@ function EmptyState({
   );
 }
 
-function MessageItem({ message }: { message: ChatMessage }) {
+function MessageItem({
+  message,
+  canUpgrade,
+  onUpgrade,
+}: {
+  message: ChatMessage;
+  canUpgrade: boolean;
+  onUpgrade: () => void;
+}) {
   if (message.role === 'user') {
     return (
       <li className="flex justify-end">
@@ -212,19 +244,91 @@ function MessageItem({ message }: { message: ChatMessage }) {
     );
   }
   return (
-    <li className="flex gap-4">
+    <li className="group flex gap-4">
       <AssistantAvatar />
       <div className="min-w-0 flex-1">
         <div className="prose-chat text-ink-100">
           <Markdown remarkPlugins={[remarkGfm]}>{message.content}</Markdown>
         </div>
-        {message.provider && (
-          <p className="mt-2 text-xs text-ink-400">
-            {PROVIDER_INFO[message.provider].label} · {message.model}
-          </p>
-        )}
+        <div className="mt-2.5 flex flex-wrap items-center gap-2">
+          {message.tier && <TierBadge tier={message.tier} provider={message.provider} reason={message.routeReason} />}
+          <CopyButton text={message.content} />
+          {canUpgrade && (
+            <button
+              onClick={onUpgrade}
+              className="inline-flex items-center gap-1.5 rounded-full border border-violet-400/30 px-2.5 py-0.5 text-xs text-violet-200 transition hover:bg-violet-400/10"
+            >
+              <Sparkles size={12} />
+              Refazer com o inteligente
+            </button>
+          )}
+        </div>
       </div>
     </li>
+  );
+}
+
+function CopyButton({ text }: { text: string }) {
+  const [copied, setCopied] = useState(false);
+  const copy = async () => {
+    try {
+      await navigator.clipboard.writeText(text);
+      setCopied(true);
+      setTimeout(() => setCopied(false), 1500);
+    } catch {
+      // área de transferência indisponível
+    }
+  };
+  return (
+    <button
+      onClick={copy}
+      className="inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-xs text-ink-400 transition hover:bg-ink-800 hover:text-ink-100"
+      aria-label="Copiar resposta"
+    >
+      {copied ? <Check size={12} /> : <Copy size={12} />}
+      {copied ? 'Copiado' : 'Copiar'}
+    </button>
+  );
+}
+
+const MODES: Array<{ value: RoutingMode; label: string; icon: typeof Zap; hint: string }> = [
+  { value: 'auto', label: 'Auto', icon: RefreshCw, hint: 'O VibeForge escolhe o modelo certo para cada mensagem' },
+  { value: 'fast', label: 'Rápido', icon: Zap, hint: 'Sempre o modelo rápido e barato' },
+  { value: 'smart', label: 'Inteligente', icon: Brain, hint: 'Sempre o modelo mais forte' },
+];
+
+function ModeSelector({
+  mode,
+  onChange,
+  hasSmart,
+}: {
+  mode: RoutingMode;
+  onChange: (mode: RoutingMode) => void;
+  hasSmart: boolean;
+}) {
+  return (
+    <div role="radiogroup" aria-label="Qual modelo responde" className="flex rounded-xl bg-ink-850 p-0.5">
+      {MODES.map(({ value, label, icon: Icon, hint }) => {
+        const disabled = value !== 'fast' && !hasSmart && value !== 'auto';
+        const selected = mode === value;
+        return (
+          <button
+            key={value}
+            role="radio"
+            aria-checked={selected}
+            disabled={disabled}
+            title={disabled ? 'Configure um modelo inteligente para usar' : hint}
+            onClick={() => onChange(value)}
+            className={`flex items-center gap-1.5 rounded-[10px] px-2.5 py-1.5 text-xs font-medium transition disabled:opacity-40 ${
+              selected ? 'bg-ink-700 text-ink-100 shadow-sm' : 'text-ink-400 hover:text-ink-100'
+            }`}
+          >
+            <Icon size={13} className={selected ? (value === 'smart' ? 'text-violet-300' : 'text-forge-400') : ''} />
+            <span className={value === 'auto' ? '' : 'hidden sm:inline'}>{label}</span>
+          </button>
+        );
+      })}
+    </div>
   );
 }
 

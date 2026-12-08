@@ -42,6 +42,15 @@ export const PROVIDER_INFO: Record<ProviderId, ProviderInfo> = {
 
 export type MessageRole = 'user' | 'assistant';
 
+/** Nível de modelo: rápido (barato, veloz) ou inteligente (forte, caro). */
+export const TIERS = ['fast', 'smart'] as const;
+export type Tier = (typeof TIERS)[number];
+export const TIER_LABEL: Record<Tier, string> = { fast: 'Rápido', smart: 'Inteligente' };
+
+/** Como o usuário quer que a próxima mensagem seja roteada. */
+export const ROUTING_MODES = ['auto', 'fast', 'smart'] as const;
+export type RoutingMode = (typeof ROUTING_MODES)[number];
+
 export interface ChatMessage {
   id: string;
   conversationId: string;
@@ -49,6 +58,10 @@ export interface ChatMessage {
   content: string;
   provider: ProviderId | null;
   model: string | null;
+  /** Nível que respondeu (só em respostas da IA). */
+  tier: Tier | null;
+  /** Por que esse nível foi escolhido, em linguagem simples. */
+  routeReason: string | null;
   createdAt: number;
 }
 
@@ -64,7 +77,24 @@ export interface ProviderStatus extends ProviderInfo {
   enabled: boolean;
   model: string | null;
   hasKey: boolean;
-  active: boolean;
+  /** Habilitado e com chave: pode receber mensagens. */
+  ready: boolean;
+}
+
+/** Qual provedor faz o papel de cada nível. */
+export interface RoutingSettings {
+  fast: ProviderId | null;
+  smart: ProviderId | null;
+}
+
+export const routingSettingsSchema = z.object({
+  fast: providerIdSchema.nullable(),
+  smart: providerIdSchema.nullable(),
+});
+
+export interface SettingsSnapshot {
+  providers: ProviderStatus[];
+  routing: RoutingSettings;
 }
 
 export const createConversationSchema = z.object({
@@ -73,6 +103,11 @@ export const createConversationSchema = z.object({
 
 export const sendMessageSchema = z.object({
   content: z.string().trim().min(1).max(20_000),
+  mode: z.enum(ROUTING_MODES).default('auto'),
+});
+
+export const regenerateSchema = z.object({
+  mode: z.enum(ROUTING_MODES).default('smart'),
 });
 
 export const providerSettingsSchema = z.object({
@@ -80,7 +115,6 @@ export const providerSettingsSchema = z.object({
   model: z.string().trim().min(1).max(200),
   /** Ausente = mantém a chave atual. String vazia = apaga a chave. */
   apiKey: z.string().trim().max(500).optional(),
-  active: z.boolean().optional(),
   /** Obrigatório para habilitar um provedor pago: o usuário confirma que entende a cobrança por uso. */
   paidAcknowledged: z.boolean().optional(),
 });
@@ -88,7 +122,11 @@ export type ProviderSettingsInput = z.infer<typeof providerSettingsSchema>;
 
 /** Eventos enviados pelo servidor durante o streaming de uma resposta (Server-Sent Events). */
 export type ChatStreamEvent =
-  | { type: 'start'; userMessage: ChatMessage; assistantMessageId: string }
+  /** `userMessage` ausente quando é uma nova resposta para a mesma pergunta. */
+  | { type: 'start'; userMessage: ChatMessage | null; assistantMessageId: string; replacedMessageId: string | null }
+  /** Pode chegar mais de uma vez: quando o rápido pede ajuda ou um provedor falha, a resposta recomeça. */
+  | { type: 'route'; tier: Tier; provider: ProviderId; model: string; reason: string }
+  | { type: 'notice'; message: string }
   | { type: 'delta'; text: string }
   | { type: 'done'; message: ChatMessage }
   | { type: 'error'; message: string };
