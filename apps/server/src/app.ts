@@ -72,6 +72,8 @@ export interface AppOptions {
   localAgent?: LocalAgentAdapter;
   /** Consulta a lista de modelos no provedor. Trocável nos testes. */
   catalog?: (provider: ProviderId, apiKey: string) => Promise<ModelCatalog>;
+  /** Espera entre tentativas no mesmo provedor. Zero nos testes. */
+  retryWaitMs?: (attempt: number) => number;
   /** Pasta vazia onde o agente local roda no modo conversa. */
   localAgentCwd?: string;
   logger?: boolean;
@@ -378,6 +380,7 @@ export async function buildApp(options: AppOptions): Promise<FastifyInstance> {
         signal: abort.signal,
         cooldowns,
         describeError: describeAnyError,
+        waitMs: options.retryWaitMs,
         stream: async function* (candidate, req) {
           if (PROVIDER_INFO[candidate.provider].kind === 'local') {
             // Espera a vez: uma execução por vez na assinatura do usuário.
@@ -490,10 +493,24 @@ export async function buildApp(options: AppOptions): Promise<FastifyInstance> {
 
     const messages = await store.listMessages(LOCAL_ACTOR, conversation.id);
     const last = messages.at(-1);
-    const question = messages.at(-2);
-    if (last?.role !== 'assistant' || question?.role !== 'user') {
-      return reply.code(409).send({ error: 'Não há resposta para gerar de novo.' });
+    if (!last) return reply.code(409).send({ error: 'Não há nada para responder.' });
+
+    // Quando a resposta falhou, a pergunta ficou sem par: aqui ela é respondida, sem duplicar nada.
+    if (last.role === 'user') {
+      await respond(request, reply, {
+        conversationId: conversation.id,
+        history: messages,
+        question: last.content,
+        mode: body.data.mode,
+        plan,
+        userMessage: null,
+        replacedMessageId: null,
+      });
+      return;
     }
+
+    const question = messages.at(-2);
+    if (question?.role !== 'user') return reply.code(409).send({ error: 'Não há resposta para gerar de novo.' });
     // Pedir outra resposta é sinal de que esta não serviu: entra no histórico do modelo.
     if (last.provider && last.model && last.tier) {
       await store.recordUsage(LOCAL_ACTOR, { provider: last.provider, model: last.model, tier: last.tier, outcome: 'redone' });

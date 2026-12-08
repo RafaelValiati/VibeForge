@@ -246,6 +246,13 @@ export function App() {
     await run({ kind: 'regenerate', conversationId: currentId, mode: 'smart' });
   }, [currentId, run]);
 
+  /** Repete a última pergunta depois de uma falha, sem o usuário ter que digitar de novo. */
+  const retry = useCallback(async () => {
+    if (!currentId) return;
+    setError(null);
+    await run({ kind: 'regenerate', conversationId: currentId, mode });
+  }, [currentId, mode, run]);
+
   const stop = useCallback(() => abortRef.current?.abort(), []);
 
   // O painel aparece sozinho em telas largas quando a conversa engrena; quem fechar, decide.
@@ -289,6 +296,7 @@ export function App() {
         onRegenerate={regenerate}
         onStop={stop}
         onDismissError={() => setError(null)}
+        onRetry={messages.length > 0 ? retry : undefined}
         onOpenSettings={() => setSettingsOpen(true)}
         onOpenSidebar={() => setSidebarOpen(true)}
         panelOpen={panelOpen}

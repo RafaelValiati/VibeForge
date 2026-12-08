@@ -41,6 +41,8 @@ async function run(decision: RouteDecision, script: Script, cooldowns = new Cool
     signal: new AbortController().signal,
     cooldowns,
     describeError: () => 'erro',
+    retries: 0,
+    waitMs: () => 0,
   });
   let step = await gen.next();
   while (!step.done) {
@@ -134,5 +136,86 @@ describe('plano com especialista', () => {
     ]);
     expect(plan.frontend.map((c) => `${c.provider}:${c.tier}`)).toEqual(['v0:frontend', 'claude:smart', 'groq:fast', 'gemini:fast']);
     expect(plan.fast.map((c) => c.provider)).not.toContain('v0');
+  });
+});
+
+describe('insistir quando não há outra IA', () => {
+  async function runWithRetries(script: Script, retries = 2) {
+    const calls: Array<{ provider: string; system: string }> = [];
+    const events: RoutedEvent[] = [];
+    const gen = runRoutedChat({
+      decision: { tier: 'fast', reason: 'simples', triage: false },
+      // Só uma IA configurada: é o caso do usuário com apenas o Gemini.
+      plan: buildPlan({ fast: 'groq', smart: null }, [ready[0]!]),
+      systemPrompt: 'SYS',
+      stream: streamFrom(script, calls),
+      signal: new AbortController().signal,
+      cooldowns: new CooldownTracker(),
+      describeError: () => 'provedor com problemas',
+      retries,
+      waitMs: () => 0,
+    });
+    let step = await gen.next();
+    while (!step.done) {
+      events.push(step.value);
+      step = await gen.next();
+    }
+    return { calls, events, text: events.filter((e) => e.type === 'delta').map((e) => (e as { text: string }).text).join('') };
+  }
+
+  it('tenta de novo e consegue na segunda', async () => {
+    let attempt = 0;
+    const calls: Array<{ provider: string; system: string }> = [];
+    const gen = runRoutedChat({
+      decision: { tier: 'fast', reason: 'simples', triage: false },
+      plan: buildPlan({ fast: 'groq', smart: null }, [ready[0]!]),
+      systemPrompt: 'SYS',
+      stream: async function* (candidate, req) {
+        calls.push({ provider: candidate.provider, system: req.system });
+        attempt += 1;
+        if (attempt === 1) throw Object.assign(new Error('503'), { statusCode: 503 });
+        yield { type: 'text' as const, text: 'deu certo' };
+      },
+      signal: new AbortController().signal,
+      cooldowns: new CooldownTracker(),
+      describeError: () => 'provedor com problemas',
+      retries: 2,
+      waitMs: () => 0,
+    });
+    const events: RoutedEvent[] = [];
+    let step = await gen.next();
+    while (!step.done) {
+      events.push(step.value);
+      step = await gen.next();
+    }
+    expect(calls).toHaveLength(2);
+    expect(events.filter((e) => e.type === 'delta').map((e) => (e as { text: string }).text).join('')).toBe('deu certo');
+    expect((events.find((e) => e.type === 'notice') as { message: string }).message).toMatch(/Tentando de novo \(1 de 2\)/);
+  });
+
+  it('desiste depois do limite de tentativas', async () => {
+    await expect(runWithRetries({ groq: http(503) }, 2)).rejects.toThrow();
+  });
+
+  it('não insiste quando a chave está errada: insistir não resolveria', async () => {
+    const calls: Array<{ provider: string; system: string }> = [];
+    const gen = runRoutedChat({
+      decision: { tier: 'fast', reason: 'simples', triage: false },
+      plan: buildPlan({ fast: 'groq', smart: null }, [ready[0]!]),
+      systemPrompt: 'SYS',
+      stream: streamFrom({ groq: http(401) }, calls),
+      signal: new AbortController().signal,
+      cooldowns: new CooldownTracker(),
+      describeError: () => 'chave recusada',
+      retries: 2,
+      waitMs: () => 0,
+    });
+    await expect(
+      (async () => {
+        let step = await gen.next();
+        while (!step.done) step = await gen.next();
+      })(),
+    ).rejects.toThrow();
+    expect(calls).toHaveLength(1);
   });
 });

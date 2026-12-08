@@ -123,10 +123,23 @@ export interface RunRoutedChatOptions {
   cooldowns: CooldownTracker;
   /** Frase curta e segura sobre o erro, para o aviso ao usuário. */
   describeError: (error: unknown) => string;
+  /** Quantas vezes insistir no mesmo provedor quando não há outro para assumir. */
+  retries?: number;
+  /** Espera entre as tentativas, em ms. Zero nos testes. */
+  waitMs?: (attempt: number) => number;
 }
 
 function statusOf(error: unknown): number {
   return typeof error === 'object' && error !== null && 'statusCode' in error ? Number(error.statusCode) : 0;
+}
+
+/** Falhas que costumam passar sozinhas: vale insistir no mesmo provedor antes de desistir. */
+function isTransient(error: unknown): boolean {
+  const status = statusOf(error);
+  if (status === 429 || status === 529 || status >= 500) return true;
+  if (status > 0) return false;
+  const message = String((error as { message?: unknown })?.message ?? '').toLowerCase();
+  return /fetch failed|network|timeout|socket|econnreset|parou de responder/.test(message);
 }
 
 function cooldownFor(error: unknown): number {
@@ -148,6 +161,9 @@ export async function* runRoutedChat(options: RunRoutedChatOptions): AsyncGenera
   const initial = { fast: plan.fast, smart: plan.smart, frontend: plan.frontend }[options.decision.tier];
   let queue = cooldowns.order(initial);
   let lastError: unknown = new Error('Nenhum modelo disponível.');
+  const maxRetries = options.retries ?? 2;
+  const waitMs = options.waitMs ?? ((attempt: number) => attempt * 2500);
+  let retried = 0;
 
   for (let i = 0; i < queue.length; i++) {
     if (signal.aborted) throw new Error('Resposta interrompida.');
@@ -206,6 +222,19 @@ export async function* runRoutedChat(options: RunRoutedChatOptions): AsyncGenera
       const wait = cooldownFor(error);
       if (wait) cooldowns.mark(candidate.provider, wait);
       const next = queue[i + 1];
+      // Sem outra IA para assumir, insiste no mesmo provedor: a falha costuma ser passageira.
+      if (!next && isTransient(error) && retried < maxRetries) {
+        retried += 1;
+        yield {
+          type: 'notice',
+          message: `${candidate.label} não respondeu (${options.describeError(error)}). Tentando de novo (${retried} de ${maxRetries}).`,
+        };
+        const pause = waitMs(retried);
+        if (pause > 0) await new Promise((resolve) => setTimeout(resolve, pause));
+        if (signal.aborted) throw new Error('Resposta interrompida.');
+        i -= 1; // repete o mesmo candidato
+        continue;
+      }
       yield {
         type: 'notice',
         message: next

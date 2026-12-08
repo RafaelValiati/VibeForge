@@ -20,6 +20,8 @@ interface Props {
   onRegenerate: () => void;
   onStop: () => void;
   onDismissError: () => void;
+  /** Repete a última pergunta depois de um erro. Ausente quando não há o que repetir. */
+  onRetry?: () => void;
   onOpenSettings: () => void;
   onOpenSidebar: () => void;
   panelOpen: boolean;
@@ -148,6 +150,15 @@ export function ChatView(props: Props) {
           >
             <AlertTriangle size={17} className="mt-0.5 shrink-0 text-red-400" />
             <span className="flex-1">{error}</span>
+            {props.onRetry && !busy && (
+              <button
+                onClick={props.onRetry}
+                className="inline-flex shrink-0 items-center gap-1.5 rounded-lg border border-red-400/40 px-2.5 py-1 font-medium text-red-100 transition hover:bg-red-400/10"
+              >
+                <RefreshCw size={13} />
+                Tentar de novo
+              </button>
+            )}
             <button onClick={props.onDismissError} className="text-red-300 hover:text-red-100" aria-label="Fechar aviso">
               <X size={16} />
             </button>

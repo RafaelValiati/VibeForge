@@ -76,6 +76,7 @@ beforeEach(async () => {
   writeFileSync(join(web, 'index.html'), '<meta name="vibeforge-token" content="__VIBEFORGE_TOKEN__"><div id="root"></div>');
   app = await buildApp({ store, secrets, token: TOKEN, port: PORT, webDist: web, modelFactory: (c) => models[c.provider] ?? model,
     localAgent,
+    retryWaitMs: () => 0,
     catalog: async (provider, apiKey) => {
       catalogCalls.push({ provider, apiKey });
       return { models: [{ id: 'modelo-a', label: 'Modelo A' }, { id: 'modelo-b', label: 'Modelo B' }], error: null };
@@ -567,5 +568,31 @@ describe('modelo que pensa', () => {
     expect(kinds).toContain('thinking');
     expect(kinds.indexOf('thinking')).toBeLessThan(kinds.indexOf('delta'));
     expect(textOf(events)).toBe('oi');
+  });
+});
+
+describe('recuperação depois de uma falha', () => {
+  it('responde a pergunta que ficou sem resposta, sem duplicar a mensagem', async () => {
+    await connectGemini();
+    // A resposta falha: a pergunta fica órfã na conversa.
+    models.gemini = new MockLanguageModelV4({
+      doStream: async () => {
+        throw Object.assign(new Error('503'), { statusCode: 503 });
+      },
+    });
+    const conv = await newConversation();
+    const falhou = await say(conv.id, 'oi');
+    expect(falhou.at(-1)?.type).toBe('error');
+    let saved = (await app.inject({ url: `/api/conversations/${conv.id}/messages`, headers: auth })).json();
+    expect(saved.map((m: { role: string }) => m.role)).toEqual(['user']);
+
+    // "Tentar de novo" responde aquela mesma pergunta.
+    models.gemini = streamingModel(['agora vai']);
+    const res = await app.inject({ method: 'POST', url: `/api/conversations/${conv.id}/regenerate`, headers: auth, payload: {} });
+    const events = parseEvents(res.body);
+    expect(textOf(events)).toBe('agora vai');
+    saved = (await app.inject({ url: `/api/conversations/${conv.id}/messages`, headers: auth })).json();
+    expect(saved.map((m: { role: string }) => m.role)).toEqual(['user', 'assistant']);
+    expect(saved.filter((m: { content: string }) => m.content === 'oi')).toHaveLength(1);
   });
 });

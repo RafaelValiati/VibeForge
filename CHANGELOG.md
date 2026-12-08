@@ -1,5 +1,11 @@
 # Registro de mudanças
 
+## 0.5.4 — Falha do provedor não encerra mais a conversa
+
+- **Tenta de novo sozinho.** Quando o provedor falha por algo passageiro (sobrecarga, limite momentâneo, rede) e não há outra IA para assumir, o VibeForge insiste no mesmo provedor até duas vezes, com pausa entre elas, mostrando o que está fazendo. Chave errada não gera insistência, porque insistir não resolveria.
+- **Botão "Tentar de novo"** no aviso de erro: responde à última pergunta sem você digitar de novo e sem duplicar a mensagem na conversa.
+- 132 testes automatizados.
+
 ## 0.5.3 — A conversa não trava mais em silêncio
 
 - **Correção principal:** modelos que raciocinam antes de escrever (como o Gemini 3.x) deixavam a tela parada em "martelando a resposta" sem nunca mostrar nada. O VibeForge só olhava o texto e ignorava a fase de raciocínio. Agora ele avisa: "O Malho está pensando antes de responder...".
