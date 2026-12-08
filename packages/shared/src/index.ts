@@ -19,6 +19,25 @@ export interface ProviderInfo {
   kind: 'api' | 'local';
 }
 
+/** Um modelo que a chave do usuário realmente pode usar. */
+export interface ModelOption {
+  id: string;
+  label: string;
+  /** Sem custo por uso no provedor. */
+  free?: boolean;
+}
+
+export interface ModelCatalog {
+  models: ModelOption[];
+  /** Preenchido quando não deu para consultar; a lista vem vazia. */
+  error: string | null;
+}
+
+export const listModelsSchema = z.object({
+  /** Permite ver a lista antes de salvar a chave. Ausente: usa a chave já salva. */
+  apiKey: z.string().trim().max(500).optional(),
+});
+
 /** Estado de um agente instalado no computador. */
 export interface LocalAgentStatus {
   installed: boolean;

@@ -53,6 +53,7 @@ let model: MockLanguageModelV4;
 let models: Record<string, MockLanguageModelV4>;
 let localAgent: LocalAgentAdapter;
 let localCalls: Array<{ model: string; system: string; turns: number }>;
+let catalogCalls: Array<{ provider: string; apiKey: string }>;
 
 beforeEach(async () => {
   dir = mkdtempSync(join(tmpdir(), 'vibeforge-server-'));
@@ -61,6 +62,7 @@ beforeEach(async () => {
   model = streamingModel(['Oi! ', 'Vamos ', 'construir.']);
   models = {};
   localCalls = [];
+  catalogCalls = [];
   localAgent = {
     detect: async () => ({ installed: true, version: '2.1.339 (Claude Code)', problem: null }),
     stream: async function* (options) {
@@ -72,7 +74,13 @@ beforeEach(async () => {
   const web = join(dir, 'web');
   mkdirSync(web);
   writeFileSync(join(web, 'index.html'), '<meta name="vibeforge-token" content="__VIBEFORGE_TOKEN__"><div id="root"></div>');
-  app = await buildApp({ store, secrets, token: TOKEN, port: PORT, webDist: web, modelFactory: (c) => models[c.provider] ?? model, localAgent });
+  app = await buildApp({ store, secrets, token: TOKEN, port: PORT, webDist: web, modelFactory: (c) => models[c.provider] ?? model,
+    localAgent,
+    catalog: async (provider, apiKey) => {
+      catalogCalls.push({ provider, apiKey });
+      return { models: [{ id: 'modelo-a', label: 'Modelo A' }, { id: 'modelo-b', label: 'Modelo B' }], error: null };
+    },
+  });
 });
 
 afterEach(async () => {
@@ -483,5 +491,43 @@ describe('agente local (Claude Code no computador)', () => {
     const local = res.json().providers.find((p: { id: string }) => p.id === 'claude-code');
     expect(local.health).toMatchObject({ ok: true });
     expect(localCalls).toHaveLength(0);
+  });
+});
+
+describe('lista de modelos', () => {
+  it('usa a chave já salva e devolve os modelos', async () => {
+    await connectGemini();
+    const res = await app.inject({ method: 'POST', url: '/api/providers/gemini/models', headers: auth, payload: {} });
+    expect(res.statusCode).toBe(200);
+    expect(res.json().models.map((m: { id: string }) => m.id)).toEqual(['modelo-a', 'modelo-b']);
+    expect(catalogCalls).toEqual([{ provider: 'gemini', apiKey: 'chave' }]);
+  });
+
+  it('aceita uma chave ainda não salva, para ver a lista antes de conectar', async () => {
+    const res = await app.inject({
+      method: 'POST',
+      url: '/api/providers/openai/models',
+      headers: auth,
+      payload: { apiKey: 'sk-nova' },
+    });
+    expect(res.statusCode).toBe(200);
+    expect(catalogCalls).toEqual([{ provider: 'openai', apiKey: 'sk-nova' }]);
+  });
+
+  it('pede a chave quando não há nenhuma', async () => {
+    const res = await app.inject({ method: 'POST', url: '/api/providers/groq/models', headers: auth, payload: {} });
+    expect(res.statusCode).toBe(409);
+    expect(res.json().error).toMatch(/chave/i);
+  });
+
+  it('o agente local responde sem precisar de chave', async () => {
+    const res = await app.inject({ method: 'POST', url: '/api/providers/claude-code/models', headers: auth, payload: {} });
+    expect(res.statusCode).toBe(200);
+    expect(catalogCalls[0]).toMatchObject({ provider: 'claude-code' });
+  });
+
+  it('exige o token como todo o resto da API', async () => {
+    const res = await app.inject({ method: 'POST', url: '/api/providers/gemini/models', headers: { host: HOST }, payload: {} });
+    expect(res.statusCode).toBe(401);
   });
 });

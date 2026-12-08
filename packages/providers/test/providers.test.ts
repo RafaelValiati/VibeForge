@@ -114,3 +114,33 @@ describe('checkModel', () => {
     expect(result.error).toMatch(/chave/);
   });
 });
+
+describe('describeProviderError com erro embrulhado', () => {
+  /** É assim que o erro chega: o SDK tenta de novo e guarda o original dentro de RetryError. */
+  const wrapped = (statusCode: number, message = 'erro') =>
+    Object.assign(new Error('Failed after 2 attempts'), {
+      reason: 'maxRetriesExceeded',
+      lastError: Object.assign(new Error(message), { statusCode }),
+      errors: [Object.assign(new Error(message), { statusCode })],
+    });
+
+  it('encontra o código HTTP dentro do erro embrulhado', () => {
+    expect(describeProviderError(wrapped(404))).toMatch(/não reconheceu esse modelo/);
+    expect(describeProviderError(wrapped(401))).toMatch(/chave/);
+    expect(describeProviderError(wrapped(429))).toMatch(/limite/);
+  });
+
+  it('encontra o código dentro de cause encadeado', () => {
+    const error = new Error('falhou', { cause: new Error('dentro', { cause: Object.assign(new Error('x'), { statusCode: 402 }) }) });
+    expect(describeProviderError(error)).toMatch(/crédito/);
+  });
+
+  it('reconhece modelo inválido mesmo sem código HTTP', () => {
+    const error = Object.assign(new Error('models/Flash is not found for API version v1beta'), {});
+    expect(describeProviderError(error)).toMatch(/não reconheceu esse modelo/);
+  });
+
+  it('reconhece falta de internet', () => {
+    expect(describeProviderError(new TypeError('fetch failed'))).toMatch(/conexão/);
+  });
+});

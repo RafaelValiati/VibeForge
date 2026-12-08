@@ -23,7 +23,7 @@ pnpm install
 pnpm start             # compila a interface e sobe o servidor
 ```
 
-Abra http://127.0.0.1:4317, clique em **Conectar uma IA**, cole a chave e o ID do modelo. Cada IA conectada passa por um teste rápido, e o time (Rápido, Inteligente e Interface) é montado automaticamente no topo da mesma tela. Você pode trocar qualquer papel.
+Abra http://127.0.0.1:4317, clique em **Conectar uma IA** e cole a chave. O VibeForge consulta o provedor e mostra os modelos que a sua chave pode usar: é só escolher um na lista. Cada IA conectada passa por um teste rápido, e o time (Rápido, Inteligente e Interface) é montado automaticamente no topo da mesma tela. Você pode trocar qualquer papel.
 
 ### Desenvolvimento
 

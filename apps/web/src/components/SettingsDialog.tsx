@@ -2,6 +2,7 @@ import { Activity, Brain, Check, ExternalLink, KeyRound, Palette, RefreshCw, Spa
 import { useEffect, useRef, useState } from 'react';
 import { LOCAL_AGENT_MODELS, type ProviderId, type ProviderStatus, type SettingsSnapshot } from '@vibeforge/shared';
 import { api } from '../api';
+import { ModelPicker } from './ModelPicker';
 
 interface Props {
   settings: SettingsSnapshot;
@@ -453,19 +454,7 @@ function ProviderForm({ provider, onSaved }: { provider: ProviderStatus; onSaved
         </div>
       </div>
 
-      <div>
-        <label htmlFor="model" className="mb-1.5 block text-sm font-medium">
-          Modelo
-        </label>
-        <input
-          id="model"
-          value={model}
-          onChange={(e) => setModel(e.target.value)}
-          placeholder="ID do modelo"
-          className="w-full rounded-xl border border-ink-700 bg-ink-950 px-3 py-2.5 font-mono text-sm placeholder:text-ink-400 focus:border-forge-500/60 focus:outline-none"
-        />
-        <p className="mt-1.5 text-xs text-ink-400">{provider.modelHint}</p>
-      </div>
+      <ModelPicker provider={provider} value={model} onChange={setModel} pendingKey={apiKey} />
 
       <ProviderInsights provider={provider} onSaved={onSaved} />
 

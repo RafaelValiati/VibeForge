@@ -19,6 +19,7 @@ import { LOCAL_ACTOR, type Store } from '@vibeforge/db';
 import {
   checkModel,
   createLanguageModel,
+  listModels,
   createLocalAgentAdapter,
   describeLocalAgentError,
   describeProviderError,
@@ -33,6 +34,7 @@ import {
   PROVIDER_INFO,
   TOKEN_HEADER,
   createConversationSchema,
+  listModelsSchema,
   providerIdSchema,
   providerSettingsSchema,
   regenerateSchema,
@@ -41,6 +43,7 @@ import {
   type ChatMessage,
   type ChatStreamEvent,
   type LocalAgentStatus,
+  type ModelCatalog,
   type ProviderId,
   type ProviderStatus,
   type RoutingMode,
@@ -67,6 +70,8 @@ export interface AppOptions {
   modelFactory?: (config: ModelConfig) => LanguageModel;
   /** Agente instalado no computador. Trocável nos testes. */
   localAgent?: LocalAgentAdapter;
+  /** Consulta a lista de modelos no provedor. Trocável nos testes. */
+  catalog?: (provider: ProviderId, apiKey: string) => Promise<ModelCatalog>;
   /** Pasta vazia onde o agente local roda no modo conversa. */
   localAgentCwd?: string;
   logger?: boolean;
@@ -76,6 +81,7 @@ export async function buildApp(options: AppOptions): Promise<FastifyInstance> {
   const { store, secrets, token } = options;
   const makeModel = options.modelFactory ?? createLanguageModel;
   const localAgent = options.localAgent ?? createLocalAgentAdapter(options.localAgentCwd ?? tmpdir());
+  const catalog = options.catalog ?? ((provider, apiKey) => listModels(provider, apiKey));
 
   // A detecção abre um processo, então o resultado vale por um tempo curto.
   let localCache: { status: LocalAgentStatus; at: number } | null = null;
@@ -240,6 +246,17 @@ export async function buildApp(options: AppOptions): Promise<FastifyInstance> {
     const current = await store.getRouting(LOCAL_ACTOR);
     await store.saveRouting(LOCAL_ACTOR, { ...current, auto: true });
     return settingsSnapshot();
+  });
+
+  /** Lista os modelos que a chave do usuário pode usar, para ele escolher em vez de digitar. */
+  app.post<{ Params: { id: string } }>('/api/providers/:id/models', async (request, reply) => {
+    const id = providerIdSchema.safeParse(request.params.id);
+    const body = listModelsSchema.safeParse(request.body ?? {});
+    if (!id.success || !body.success) return reply.code(400).send({ error: 'Dados inválidos.' });
+    if (PROVIDER_INFO[id.data].kind === 'local') return catalog(id.data, '');
+    const apiKey = body.data.apiKey || (await secrets.get(id.data).catch(() => null));
+    if (!apiKey) return reply.code(409).send({ error: 'Cole a chave de API para ver os modelos disponíveis.' });
+    return catalog(id.data, apiKey);
   });
 
   /** Teste rápido: confirma chave e modelo e mede a velocidade, com poucos tokens. */
