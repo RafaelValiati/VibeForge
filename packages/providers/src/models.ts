@@ -41,6 +41,30 @@ export interface ChatTurn {
   content: string;
 }
 
+/**
+ * Opções que pedem ao provedor para não raciocinar antes de responder.
+ * É o que faz o nível Rápido ser realmente rápido: sem isto, modelos como o
+ * Gemini 3.x pensam alguns segundos até escrever a primeira palavra.
+ */
+export function noThinkingOptions(provider: ProviderId, model: string): Record<string, Record<string, unknown>> | undefined {
+  const id = model.toLowerCase();
+  switch (provider) {
+    case 'gemini':
+      // Só as linhas Flash e Lite deixam desligar o raciocínio; as Pro sempre pensam.
+      return /flash|lite/.test(id) ? { google: { thinkingConfig: { thinkingBudget: 0 } } } : undefined;
+    case 'openai':
+      return /mini|nano|^gpt-[45]/.test(id) ? { openai: { reasoningEffort: 'minimal' } } : undefined;
+    default:
+      return undefined;
+  }
+}
+
+/** O provedor recusou justamente a opção de desligar o raciocínio? Então vale repetir sem ela. */
+function rejectedThinkingOption(error: unknown): boolean {
+  if (findStatus(error) !== 400) return false;
+  return /thinking|reasoning|budget|thought/i.test(collectMessages(error));
+}
+
 export interface StreamChatOptions {
   model: LanguageModel;
   system?: string;
@@ -51,6 +75,8 @@ export interface StreamChatOptions {
   stallMs?: number;
   /** Tempo pensando sem produzir texto antes de desistir. */
   thinkingMs?: number;
+  /** Pedido ao provedor para não raciocinar. Usado no nível Rápido. */
+  providerOptions?: Record<string, Record<string, unknown>>;
 }
 
 /**
@@ -86,22 +112,31 @@ export async function* streamChat(options: StreamChatOptions): AsyncGenerator<Ch
     }
   }, 1000);
 
+  let providerOptions = options.providerOptions;
+  let sawAnything = false;
+
   try {
-    const result = streamText({
-      model: options.model,
-      system: options.system,
-      messages,
-      maxOutputTokens: options.maxOutputTokens ?? 4096,
-      maxRetries: 1,
-      abortSignal: AbortSignal.any(signals),
-    });
+    const start = () =>
+      streamText({
+        model: options.model,
+        system: options.system,
+        messages,
+        maxOutputTokens: options.maxOutputTokens ?? 4096,
+        maxRetries: 1,
+        abortSignal: AbortSignal.any(signals),
+        ...(providerOptions ? { providerOptions: providerOptions as never } : {}),
+      });
+
+    const result = start();
     for await (const part of result.fullStream) {
       lastSignal = Date.now();
       if (part.type === 'text-delta') {
         sawText = true;
+        sawAnything = true;
         yield { type: 'text', text: part.text };
       } else if (part.type === 'reasoning-start') {
         // O modelo está raciocinando: ainda não há texto, mas ele não travou.
+        sawAnything = true;
         yield { type: 'thinking' };
       } else if (part.type === 'error') {
         throw part.error instanceof Error ? part.error : new Error(String(part.error));
@@ -112,6 +147,11 @@ export async function* streamChat(options: StreamChatOptions): AsyncGenerator<Ch
     if (giveUp) throw new Error(giveUp);
   } catch (error) {
     if (giveUp) throw new Error(giveUp);
+    // Recusa da opção pode aparecer só ao puxar o fluxo: repete limpo, sem nada entregue ainda.
+    if (providerOptions && !sawAnything && rejectedThinkingOption(error)) {
+      yield* streamChat({ ...options, providerOptions: undefined });
+      return;
+    }
     throw error;
   } finally {
     clearInterval(timer);

@@ -11,9 +11,9 @@ interface Props {
   pendingKey: string;
 }
 
-/** Escolhe o melhor padrão quando o usuário ainda não tem modelo salvo. */
+/** Escolhe o melhor padrão quando o usuário ainda não tem modelo salvo: rápido e de graça na frente. */
 function suggest(models: ModelOption[]): string {
-  return (models.find((m) => m.free) ?? models[0])?.id ?? '';
+  return (models.find((m) => m.fast && m.free) ?? models.find((m) => m.fast) ?? models.find((m) => m.free) ?? models[0])?.id ?? '';
 }
 
 /**
@@ -98,6 +98,7 @@ export function ModelPicker({ provider, value, onChange, pendingKey }: Props) {
           {models.map((m) => (
             <option key={m.id} value={m.id}>
               {m.label === m.id ? m.id : `${m.label} · ${m.id}`}
+              {m.fast ? ' · responde na hora' : ''}
               {m.free ? ' · grátis' : ''}
             </option>
           ))}
@@ -126,7 +127,9 @@ export function ModelPicker({ provider, value, onChange, pendingKey }: Props) {
       )}
       {!error && !unknown && (
         <p className="mt-1.5 text-xs text-ink-400">
-          {models.length > 0 ? `${models.length} modelos disponíveis na sua conta.` : provider.modelHint}
+          {models.length > 0
+            ? `${models.length} modelos na sua conta. Para o papel de Rápido, prefira os que respondem na hora.`
+            : provider.modelHint}
         </p>
       )}
     </div>

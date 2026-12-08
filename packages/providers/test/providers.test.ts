@@ -7,6 +7,7 @@ import {
   MemorySecretStore,
   createLanguageModel,
   describeProviderError,
+  noThinkingOptions,
   streamChat,
 } from '../src/index.js';
 
@@ -255,5 +256,60 @@ describe('modelo que pensa antes de escrever', () => {
       }
     };
     await expect(run()).rejects.toThrow(/pensando/);
+  });
+});
+
+describe('nível rápido sem raciocínio', () => {
+  it('pede ao Gemini para não pensar e ao GPT o menor esforço', () => {
+    expect(noThinkingOptions('gemini', 'gemini-3.8-flash')).toEqual({ google: { thinkingConfig: { thinkingBudget: 0 } } });
+    expect(noThinkingOptions('gemini', 'gemini-3.1-flash-lite')).toBeTruthy();
+    // As linhas Pro sempre pensam: pedir para desligar só geraria erro.
+    expect(noThinkingOptions('gemini', 'gemini-3.1-pro')).toBeUndefined();
+    expect(noThinkingOptions('openai', 'gpt-5-mini')).toEqual({ openai: { reasoningEffort: 'minimal' } });
+    expect(noThinkingOptions('groq', 'llama-3.3-70b-versatile')).toBeUndefined();
+  });
+
+  it('repassa a opção ao provedor', async () => {
+    const model = mockModel(['ok']);
+    for await (const _ of streamChat({
+      model,
+      history: [{ role: 'user', content: 'oi' }],
+      providerOptions: noThinkingOptions('gemini', 'gemini-3.8-flash'),
+    })) {
+      void _;
+    }
+    expect(model.doStreamCalls[0]?.providerOptions).toEqual({ google: { thinkingConfig: { thinkingBudget: 0 } } });
+  });
+
+  it('se o modelo não aceitar desligar o raciocínio, responde mesmo assim', async () => {
+    let call = 0;
+    const model = new MockLanguageModelV4({
+      doStream: async () => {
+        call += 1;
+        if (call === 1) {
+          throw Object.assign(new Error('thinkingBudget is not supported for this model'), { statusCode: 400 });
+        }
+        return {
+          stream: simulateReadableStream({
+            chunks: [
+              { type: 'text-start', id: 't' },
+              { type: 'text-delta', id: 't', delta: 'respondi' },
+              { type: 'text-end', id: 't' },
+            ],
+          }),
+        };
+      },
+    });
+    const parts: string[] = [];
+    for await (const chunk of streamChat({
+      model,
+      history: [{ role: 'user', content: 'oi' }],
+      providerOptions: noThinkingOptions('gemini', 'gemini-3.8-flash'),
+    })) {
+      if (chunk.type === 'text') parts.push(chunk.text);
+    }
+    expect(parts.join('')).toBe('respondi');
+    expect(call).toBe(2);
+    expect(model.doStreamCalls[1]?.providerOptions).toBeUndefined();
   });
 });

@@ -118,6 +118,8 @@ export interface RunRoutedChatOptions {
   decision: RouteDecision;
   plan: RoutingPlan;
   systemPrompt: string;
+  /** Instrução enxuta usada no nível rápido. Sem ela, vale a normal. */
+  fastSystemPrompt?: string;
   stream: (candidate: Candidate, request: StreamRequest) => AsyncIterable<StreamChunk>;
   signal: AbortSignal;
   cooldowns: CooldownTracker;
@@ -174,7 +176,8 @@ export async function* runRoutedChat(options: RunRoutedChatOptions): AsyncGenera
     yield { type: 'route', candidate, reason };
 
     const useTriage = triage && candidate.tier === 'fast';
-    const system = useTriage ? `${options.systemPrompt}\n\n${TRIAGE_INSTRUCTIONS}` : options.systemPrompt;
+    const base = candidate.tier === 'fast' ? (options.fastSystemPrompt ?? options.systemPrompt) : options.systemPrompt;
+    const system = useTriage ? `${base}\n\n${TRIAGE_INSTRUCTIONS}` : base;
     let buffer = '';
     let text = '';
     let flushed = !useTriage;

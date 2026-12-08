@@ -596,3 +596,45 @@ describe('recuperação depois de uma falha', () => {
     expect(saved.filter((m: { content: string }) => m.content === 'oi')).toHaveLength(1);
   });
 });
+
+describe('o nível rápido é mesmo rápido', () => {
+  beforeEach(async () => {
+    // Nome real: a opção de não raciocinar só vale para as linhas Flash e Lite.
+    await app.inject({
+      method: 'PUT',
+      url: '/api/providers/gemini',
+      headers: auth,
+      payload: { enabled: true, model: 'gemini-3.8-flash', apiKey: 'chave' },
+    });
+    await connectClaude();
+    models = { gemini: streamingModel(['oi']), claude: streamingModel(['plano']) };
+  });
+
+  it('pede ao modelo rápido para não raciocinar, e ao inteligente não', async () => {
+    const conv = await newConversation();
+    await say(conv.id, 'oi');
+    expect(models.gemini!.doStreamCalls[0]?.providerOptions).toEqual({
+      google: { thinkingConfig: { thinkingBudget: 0 } },
+    });
+
+    await say(conv.id, 'Planeja a arquitetura do meu app');
+    expect(models.claude!.doStreamCalls[0]?.providerOptions).toBeUndefined();
+  });
+
+  it('manda menos histórico e instrução mais curta no rápido', async () => {
+    const conv = await newConversation();
+    for (let i = 0; i < 12; i++) await say(conv.id, `mensagem ${i}`);
+    const last = models.gemini!.doStreamCalls.at(-1)!;
+    const prompt = JSON.stringify(last.prompt);
+    // Só o fim da conversa entra: as primeiras mensagens ficam de fora.
+    expect(prompt).not.toContain('mensagem 0');
+    expect(prompt).toContain('mensagem 11');
+    // A instrução longa fica para o inteligente.
+    expect(prompt).not.toContain('Seja honesto sobre riscos');
+  });
+
+  it('a lista marca quais modelos respondem na hora', async () => {
+    const res = await app.inject({ method: 'POST', url: '/api/providers/gemini/models', headers: auth, payload: {} });
+    expect(res.json().models.every((m: { fast?: boolean }) => typeof m.fast === 'boolean')).toBe(true);
+  });
+});
