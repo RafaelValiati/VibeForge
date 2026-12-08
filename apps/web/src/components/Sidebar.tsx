@@ -1,11 +1,11 @@
-import { MessageSquare, Plus, Settings, X } from 'lucide-react';
-import type { Conversation, ProviderStatus } from '@vibeforge/shared';
+import { Brain, MessageSquare, Plus, Settings, X, Zap } from 'lucide-react';
+import { PROVIDER_INFO, type Conversation, type SettingsSnapshot } from '@vibeforge/shared';
 import { Logo } from './Logo';
 
 interface Props {
   conversations: Conversation[];
   currentId: string | null;
-  activeProvider: ProviderStatus | null;
+  settings: SettingsSnapshot;
   open: boolean;
   onClose: () => void;
   onSelect: (id: string) => void;
@@ -14,7 +14,9 @@ interface Props {
 }
 
 export function Sidebar(props: Props) {
-  const { conversations, currentId, activeProvider, open } = props;
+  const { conversations, currentId, settings, open } = props;
+  const { fast, smart } = settings.routing;
+  const connected = Boolean(fast || smart);
   return (
     <>
       {open && (
@@ -81,16 +83,27 @@ export function Sidebar(props: Props) {
             className="flex w-full items-center gap-3 rounded-xl px-3 py-2.5 text-left text-sm transition hover:bg-ink-850"
           >
             <span
-              className={`h-2.5 w-2.5 shrink-0 rounded-full ${activeProvider ? 'bg-emerald-400 shadow-[0_0_10px] shadow-emerald-400/50' : 'bg-ink-600'}`}
+              className={`h-2.5 w-2.5 shrink-0 rounded-full ${connected ? 'bg-emerald-400 shadow-[0_0_10px] shadow-emerald-400/50' : 'bg-ink-600'}`}
               aria-hidden="true"
             />
             <span className="min-w-0 flex-1">
-              <span className="block truncate text-ink-100">
-                {activeProvider ? activeProvider.label : 'Nenhuma IA conectada'}
-              </span>
-              <span className="block truncate text-xs text-ink-400">
-                {activeProvider ? activeProvider.model : 'Clique para conectar'}
-              </span>
+              {connected ? (
+                <>
+                  <span className="flex items-center gap-1.5 truncate text-ink-100">
+                    <Zap size={12} className="shrink-0 text-forge-400" />
+                    {fast ? PROVIDER_INFO[fast].label : <span className="text-ink-400">sem modelo rápido</span>}
+                  </span>
+                  <span className="flex items-center gap-1.5 truncate text-xs text-ink-300">
+                    <Brain size={12} className="shrink-0 text-violet-300" />
+                    {smart ? PROVIDER_INFO[smart].label : <span className="text-ink-400">sem modelo inteligente</span>}
+                  </span>
+                </>
+              ) : (
+                <>
+                  <span className="block truncate text-ink-100">Nenhuma IA conectada</span>
+                  <span className="block truncate text-xs text-ink-400">Clique para conectar</span>
+                </>
+              )}
             </span>
             <Settings size={16} className="text-ink-400" />
           </button>

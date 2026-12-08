@@ -23,6 +23,9 @@ importers:
       '@fastify/static':
         specifier: ^11.0.0
         version: 11.0.0
+      '@vibeforge/core':
+        specifier: workspace:*
+        version: link:../../packages/core
       '@vibeforge/db':
         specifier: workspace:*
         version: link:../../packages/db
@@ -84,6 +87,12 @@ importers:
       vite:
         specifier: ^8.4.2
         version: 8.4.2(@types/node@26.6.11)(esbuild@0.28.2)(jiti@2.7.0)(tsx@4.23.15)
+
+  packages/core:
+    dependencies:
+      '@vibeforge/shared':
+        specifier: workspace:*
+        version: link:../shared
 
   packages/db:
     dependencies:

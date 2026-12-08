@@ -10,6 +10,7 @@
   },
   "dependencies": {
     "@fastify/static": "^11.0.0",
+    "@vibeforge/core": "workspace:*",
     "@vibeforge/db": "workspace:*",
     "@vibeforge/providers": "workspace:*",
     "@vibeforge/shared": "workspace:*",

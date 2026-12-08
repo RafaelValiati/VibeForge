@@ -2,7 +2,7 @@
 
 Parceiro de projeto para vibe coders. Você conversa sobre a sua ideia; por trás, um modelo forte orienta modelos baratos que constroem o software, gastando a cota cara só onde ela faz diferença.
 
-> **Estado atual: etapa 1 (fundação).** Já funciona a conversa com uma IA, com resposta em tempo real, histórico salvo e chaves guardadas no cofre do sistema. O gerente, os executores, a memória do projeto e a economia de cota chegam nas próximas etapas.
+> **Estado atual: etapa 1.5.** Já funciona a conversa com resposta em tempo real e roteamento automático entre um modelo **rápido** e um **inteligente**: o app decide sozinho qual usar em cada mensagem para economizar cota sem perder qualidade. O gerente, os executores e a memória do projeto chegam nas próximas etapas.
 
 ## Requisitos
 
@@ -21,7 +21,7 @@ pnpm install
 pnpm start             # compila a interface e sobe o servidor
 ```
 
-Abra http://127.0.0.1:4317, clique em **Conectar uma IA**, cole a chave e o ID do modelo.
+Abra http://127.0.0.1:4317, clique em **Conectar uma IA**, cole a chave e o ID do modelo. Com duas IAs conectadas, escolha qual é a **Rápida** e qual é a **Inteligente** no topo da mesma tela.
 
 ### Desenvolvimento
 
@@ -42,6 +42,7 @@ apps/
   web/         interface (React + Vite + Tailwind)
 packages/
   shared/      tipos e contratos entre servidor e interface
+  core/        roteador Rápido/Inteligente, triagem e substituição de provedores
   db/          banco SQLite (libSQL + Drizzle), migrações
   providers/   modelos de IA (AI SDK) e cofre de chaves
 ```

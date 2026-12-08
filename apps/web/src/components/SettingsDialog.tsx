@@ -1,17 +1,18 @@
-import { Check, ExternalLink, KeyRound, X } from 'lucide-react';
+import { Brain, Check, ExternalLink, KeyRound, X, Zap } from 'lucide-react';
 import { useEffect, useRef, useState } from 'react';
-import type { ProviderId, ProviderStatus } from '@vibeforge/shared';
+import type { ProviderId, ProviderStatus, RoutingSettings, SettingsSnapshot, Tier } from '@vibeforge/shared';
 import { api } from '../api';
 
 interface Props {
-  providers: ProviderStatus[];
+  settings: SettingsSnapshot;
   onClose: () => void;
-  onSaved: (providers: ProviderStatus[]) => void;
+  onSaved: (settings: SettingsSnapshot) => void;
 }
 
-export function SettingsDialog({ providers, onClose, onSaved }: Props) {
-  const initial = providers.find((p) => p.active) ?? providers[0];
-  const [selected, setSelected] = useState<ProviderId | undefined>(initial?.id);
+export function SettingsDialog({ settings, onClose, onSaved }: Props) {
+  const { providers, routing } = settings;
+  const firstReady = providers.find((p) => p.ready);
+  const [selected, setSelected] = useState<ProviderId | undefined>((firstReady ?? providers[0])?.id);
   const dialogRef = useRef<HTMLDialogElement>(null);
 
   useEffect(() => {
@@ -25,23 +26,25 @@ export function SettingsDialog({ providers, onClose, onSaved }: Props) {
       ref={dialogRef}
       onClose={onClose}
       onClick={(e) => e.target === dialogRef.current && onClose()}
-      className="m-auto w-[min(640px,calc(100vw-2rem))] rounded-2xl border border-ink-700 bg-ink-900 p-0 text-ink-100 shadow-2xl backdrop:bg-black/70 backdrop:backdrop-blur-sm"
+      className="m-auto max-h-[calc(100vh-2rem)] w-[min(680px,calc(100vw-2rem))] overflow-y-auto rounded-2xl border border-ink-700 bg-ink-900 p-0 text-ink-100 shadow-2xl backdrop:bg-black/70 backdrop:backdrop-blur-sm"
       aria-labelledby="settings-title"
     >
       <div className="flex items-center justify-between border-b border-ink-800 px-6 py-4">
         <div>
           <h2 id="settings-title" className="text-lg font-semibold">
-            Conectar uma IA
+            Suas IAs
           </h2>
-          <p className="text-sm text-ink-400">Use a sua própria conta. A chave fica no cofre de senhas do seu computador.</p>
+          <p className="text-sm text-ink-400">Use as suas próprias contas. As chaves ficam no cofre de senhas do seu computador.</p>
         </div>
         <button onClick={onClose} className="rounded-lg p-1.5 text-ink-400 hover:bg-ink-800 hover:text-ink-100" aria-label="Fechar">
           <X size={18} />
         </button>
       </div>
 
-      <div className="grid gap-5 p-6 md:grid-cols-[180px_1fr]">
-        <div role="tablist" aria-label="Provedores" className="flex gap-2 md:flex-col">
+      <RoutingSection providers={providers} routing={routing} onSaved={onSaved} />
+
+      <div className="grid gap-5 border-t border-ink-800 p-6 md:grid-cols-[190px_1fr]">
+        <div role="tablist" aria-label="Provedores" className="flex flex-wrap gap-2 md:flex-col md:flex-nowrap">
           {providers.map((p) => (
             <button
               key={p.id}
@@ -60,7 +63,7 @@ export function SettingsDialog({ providers, onClose, onSaved }: Props) {
                   <span className="rounded-md border border-forge-500/40 px-1.5 py-px text-[11px] text-forge-300">pago</span>
                 )}
               </span>
-              {p.active && p.enabled && p.hasKey && <Check size={15} className="text-emerald-400" aria-label="em uso" />}
+              {p.ready && <Check size={15} className="shrink-0 text-emerald-400" aria-label="conectado" />}
             </button>
           ))}
         </div>
@@ -70,18 +73,117 @@ export function SettingsDialog({ providers, onClose, onSaved }: Props) {
   );
 }
 
-function ProviderForm({ provider, onSaved }: { provider: ProviderStatus; onSaved: (p: ProviderStatus[]) => void }) {
+function RoutingSection({
+  providers,
+  routing,
+  onSaved,
+}: {
+  providers: ProviderStatus[];
+  routing: RoutingSettings;
+  onSaved: (settings: SettingsSnapshot) => void;
+}) {
+  const ready = providers.filter((p) => p.ready);
+  const [error, setError] = useState<string | null>(null);
+
+  const change = async (tier: Tier, value: string) => {
+    setError(null);
+    const next: RoutingSettings = { ...routing, [tier]: (value || null) as ProviderId | null };
+    const other: Tier = tier === 'fast' ? 'smart' : 'fast';
+    if (next[tier] && next[tier] === next[other]) next[other] = routing[tier];
+    try {
+      onSaved(await api.saveRouting(next));
+    } catch (e) {
+      setError((e as Error).message);
+    }
+  };
+
+  return (
+    <section className="px-6 pt-5 pb-6" aria-labelledby="routing-title">
+      <h3 id="routing-title" className="font-medium">
+        Como o VibeForge usa suas IAs
+      </h3>
+      <p className="mt-1 text-sm text-ink-400">
+        Mensagens simples vão para o rápido. Planejamento, código e problemas difíceis vão direto para o inteligente. Na
+        dúvida, o rápido avalia e passa para o inteligente se precisar.
+      </p>
+      <div className="mt-4 grid gap-3 sm:grid-cols-2">
+        <TierSelect
+          tier="fast"
+          icon={<Zap size={16} className="text-forge-400" />}
+          title="Rápido"
+          description="Respostas imediatas, de preferência grátis"
+          value={routing.fast}
+          options={ready}
+          onChange={(v) => change('fast', v)}
+        />
+        <TierSelect
+          tier="smart"
+          icon={<Brain size={16} className="text-violet-300" />}
+          title="Inteligente"
+          description="O mais forte que você tiver"
+          value={routing.smart}
+          options={ready}
+          onChange={(v) => change('smart', v)}
+        />
+      </div>
+      {ready.length === 0 && (
+        <p className="mt-3 text-sm text-forge-300">Conecte pelo menos uma IA abaixo para começar.</p>
+      )}
+      {error && (
+        <p role="alert" className="mt-3 text-sm text-red-300">
+          {error}
+        </p>
+      )}
+    </section>
+  );
+}
+
+function TierSelect(props: {
+  tier: Tier;
+  icon: React.ReactNode;
+  title: string;
+  description: string;
+  value: ProviderId | null;
+  options: ProviderStatus[];
+  onChange: (value: string) => void;
+}) {
+  const id = `tier-${props.tier}`;
+  return (
+    <div className="rounded-xl border border-ink-800 bg-ink-850 p-3.5">
+      <label htmlFor={id} className="flex items-center gap-2 text-sm font-medium">
+        {props.icon}
+        {props.title}
+      </label>
+      <p className="mt-0.5 mb-2.5 text-xs text-ink-400">{props.description}</p>
+      <select
+        id={id}
+        value={props.value ?? ''}
+        onChange={(e) => props.onChange(e.target.value)}
+        disabled={props.options.length === 0}
+        className="w-full rounded-lg border border-ink-700 bg-ink-950 px-2.5 py-2 text-sm focus:border-forge-500/60 focus:outline-none disabled:opacity-50"
+      >
+        <option value="">Nenhum</option>
+        {props.options.map((p) => (
+          <option key={p.id} value={p.id}>
+            {p.label} · {p.model}
+          </option>
+        ))}
+      </select>
+    </div>
+  );
+}
+
+function ProviderForm({ provider, onSaved }: { provider: ProviderStatus; onSaved: (s: SettingsSnapshot) => void }) {
   const [apiKey, setApiKey] = useState('');
   const [model, setModel] = useState(provider.model ?? (provider.id === 'openrouter' ? 'openrouter/free' : ''));
   const [status, setStatus] = useState<{ kind: 'ok' | 'error'; text: string } | null>(null);
   const [saving, setSaving] = useState(false);
   const [paidAck, setPaidAck] = useState(false);
 
-  const save = async (use: boolean) => {
+  const save = async (enabled: boolean) => {
     setStatus(null);
-    const enabled = use || provider.enabled;
     if (!model.trim()) return setStatus({ kind: 'error', text: 'Informe o ID do modelo.' });
-    if (use && !provider.hasKey && !apiKey.trim()) return setStatus({ kind: 'error', text: 'Cole a chave de API.' });
+    if (enabled && !provider.hasKey && !apiKey.trim()) return setStatus({ kind: 'error', text: 'Cole a chave de API.' });
     if (enabled && provider.paid && !paidAck) {
       return setStatus({ kind: 'error', text: 'Marque a confirmação de cobrança para usar este provedor.' });
     }
@@ -91,12 +193,11 @@ function ProviderForm({ provider, onSaved }: { provider: ProviderStatus; onSaved
         enabled,
         model: model.trim(),
         apiKey: apiKey.trim() || undefined,
-        active: use,
         paidAcknowledged: provider.paid ? paidAck : undefined,
       });
       onSaved(result);
       setApiKey('');
-      setStatus({ kind: 'ok', text: use ? `${provider.label} conectado e em uso.` : 'Configuração salva.' });
+      setStatus({ kind: 'ok', text: enabled ? `${provider.label} conectado.` : `${provider.label} desativado.` });
     } catch (e) {
       setStatus({ kind: 'error', text: (e as Error).message });
     } finally {
@@ -184,16 +285,18 @@ function ProviderForm({ provider, onSaved }: { provider: ProviderStatus; onSaved
           disabled={saving}
           className="forge-gradient rounded-xl px-4 py-2.5 text-sm font-medium text-ink-950 transition hover:brightness-110 disabled:opacity-50"
         >
-          {saving ? 'Salvando...' : 'Salvar e usar esta IA'}
+          {saving ? 'Salvando...' : provider.ready ? 'Salvar alterações' : 'Conectar'}
         </button>
-        <button
-          type="button"
-          disabled={saving}
-          onClick={() => void save(false)}
-          className="rounded-xl border border-ink-700 px-4 py-2.5 text-sm text-ink-300 transition hover:border-ink-600 hover:text-ink-100 disabled:opacity-50"
-        >
-          Só salvar
-        </button>
+        {provider.enabled && (
+          <button
+            type="button"
+            disabled={saving}
+            onClick={() => void save(false)}
+            className="rounded-xl border border-ink-700 px-4 py-2.5 text-sm text-ink-300 transition hover:border-ink-600 hover:text-ink-100 disabled:opacity-50"
+          >
+            Desativar
+          </button>
+        )}
       </div>
     </form>
   );

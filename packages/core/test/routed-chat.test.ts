@@ -1,0 +1,127 @@
+import { describe, expect, it } from 'vitest';
+import {
+  CooldownTracker,
+  ESCALATION_MARKER,
+  buildPlan,
+  runRoutedChat,
+  type Candidate,
+  type RoutedEvent,
+  type RoutedResult,
+} from '../src/routed-chat.js';
+import type { RouteDecision } from '../src/router.js';
+
+const ready = [
+  { id: 'groq' as const, model: 'g', label: 'Groq', paid: false },
+  { id: 'gemini' as const, model: 'm', label: 'Gemini', paid: false },
+  { id: 'claude' as const, model: 'c', label: 'Claude', paid: true },
+];
+
+type Script = Record<string, string[] | Error>;
+
+function streamFrom(script: Script, calls: Array<{ provider: string; system: string }>) {
+  return async function* (candidate: Candidate, req: { system: string; signal: AbortSignal }) {
+    calls.push({ provider: candidate.provider, system: req.system });
+    const plan = script[candidate.provider];
+    if (plan instanceof Error) throw plan;
+    for (const chunk of plan ?? []) {
+      if (req.signal.aborted) return;
+      yield chunk;
+    }
+  };
+}
+
+async function run(decision: RouteDecision, script: Script, cooldowns = new CooldownTracker()) {
+  const calls: Array<{ provider: string; system: string }> = [];
+  const events: RoutedEvent[] = [];
+  const gen = runRoutedChat({
+    decision,
+    plan: buildPlan({ fast: 'groq', smart: 'claude' }, ready),
+    systemPrompt: 'SYS',
+    stream: streamFrom(script, calls),
+    signal: new AbortController().signal,
+    cooldowns,
+    describeError: () => 'erro',
+  });
+  let step = await gen.next();
+  while (!step.done) {
+    events.push(step.value);
+    step = await gen.next();
+  }
+  const result: RoutedResult = step.value;
+  const text = events.filter((e) => e.type === 'delta').map((e) => (e as { text: string }).text).join('');
+  return { result, events, calls, text };
+}
+
+const http = (statusCode: number) => Object.assign(new Error(`HTTP ${statusCode}`), { statusCode });
+
+describe('buildPlan', () => {
+  it('nunca usa um provedor pago que não foi escolhido', () => {
+    const plan = buildPlan({ fast: 'groq', smart: 'gemini' }, ready);
+    expect([...plan.fast, ...plan.smart].map((c) => c.provider)).not.toContain('claude');
+  });
+
+  it('inteligente pago não socorre o rápido; o rápido socorre o inteligente', () => {
+    const plan = buildPlan({ fast: 'groq', smart: 'claude' }, ready);
+    expect(plan.fast.map((c) => c.provider)).toEqual(['groq', 'gemini']);
+    expect(plan.smart.map((c) => `${c.provider}:${c.tier}`)).toEqual(['claude:smart', 'groq:fast', 'gemini:fast']);
+  });
+
+  it('sem escolha explícita, usa o primeiro gratuito como rápido', () => {
+    const plan = buildPlan({ fast: null, smart: null }, ready);
+    expect(plan.fast[0]?.provider).toBe('groq');
+    expect(plan.available).toEqual({ fast: true, smart: false });
+  });
+});
+
+describe('runRoutedChat', () => {
+  it('responde com o rápido quando ele não pede ajuda', async () => {
+    const { result, text, calls } = await run(
+      { tier: 'fast', reason: 'triagem', triage: true },
+      { groq: ['Uma API é ', 'um contrato.'] },
+    );
+    expect(text).toBe('Uma API é um contrato.');
+    expect(result.candidate.provider).toBe('groq');
+    expect(calls[0]?.system).toContain(ESCALATION_MARKER);
+  });
+
+  it('escala para o inteligente quando o rápido devolve o marcador, sem vazar texto', async () => {
+    const { result, text, events } = await run(
+      { tier: 'fast', reason: 'triagem', triage: true },
+      { groq: ['[[ESC', 'ALAR]]'], claude: ['Resposta ', 'profunda.'] },
+    );
+    expect(text).toBe('Resposta profunda.');
+    expect(result.candidate.provider).toBe('claude');
+    expect(result.reason).toBe('o modelo rápido pediu ajuda ao inteligente');
+    expect(events.filter((e) => e.type === 'route').map((e) => (e as { candidate: Candidate }).candidate.provider)).toEqual([
+      'groq',
+      'claude',
+    ]);
+  });
+
+  it('o inteligente não recebe a instrução de triagem', async () => {
+    const { calls } = await run({ tier: 'smart', reason: 'código', triage: false }, { claude: ['ok'] });
+    expect(calls[0]?.system).toBe('SYS');
+  });
+
+  it('troca de provedor quando o primeiro recusa por cota e lembra disso', async () => {
+    const cooldowns = new CooldownTracker();
+    const first = await run({ tier: 'fast', reason: 'simples', triage: false }, { groq: http(429), gemini: ['oi!'] }, cooldowns);
+    expect(first.text).toBe('oi!');
+    expect(first.result.candidate.provider).toBe('gemini');
+    expect(first.events.some((e) => e.type === 'notice')).toBe(true);
+
+    // Na mensagem seguinte, vai direto para o Gemini, sem esperar o Groq falhar de novo.
+    const second = await run({ tier: 'fast', reason: 'simples', triage: false }, { groq: http(429), gemini: ['de novo'] }, cooldowns);
+    expect(second.calls.map((c) => c.provider)).toEqual(['gemini']);
+  });
+
+  it('se o inteligente falhar, responde com o rápido e avisa', async () => {
+    const { result, events } = await run({ tier: 'smart', reason: 'código', triage: false }, { claude: http(529), groq: ['resposta simples'] });
+    expect(result.candidate).toMatchObject({ provider: 'groq', tier: 'fast' });
+    expect(events.find((e) => e.type === 'notice')).toBeTruthy();
+  });
+
+  it('lança erro quando nenhum modelo responde', async () => {
+    await expect(run({ tier: 'fast', reason: 'x', triage: false }, { groq: http(500), gemini: http(500) })).rejects.toThrow();
+  });
+});

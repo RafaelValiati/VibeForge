@@ -35,9 +35,11 @@ body {
   background: rgb(245 158 11 / 0.35);
 }
 
-:focus-visible {
-  outline: 2px solid var(--color-forge-400);
-  outline-offset: 2px;
+@layer base {
+  :focus-visible {
+    outline: 2px solid var(--color-forge-400);
+    outline-offset: 2px;
+  }
 }
 
 .forge-gradient {

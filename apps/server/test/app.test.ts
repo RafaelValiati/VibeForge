@@ -49,16 +49,18 @@ let store: Store;
 let secrets: MemorySecretStore;
 let app: FastifyInstance;
 let model: MockLanguageModelV4;
+let models: Record<string, MockLanguageModelV4>;
 
 beforeEach(async () => {
   dir = mkdtempSync(join(tmpdir(), 'vibeforge-server-'));
   store = await Store.open(join(dir, 'state.sqlite'));
   secrets = new MemorySecretStore();
   model = streamingModel(['Oi! ', 'Vamos ', 'construir.']);
+  models = {};
   const web = join(dir, 'web');
   mkdirSync(web);
   writeFileSync(join(web, 'index.html'), '<meta name="vibeforge-token" content="__VIBEFORGE_TOKEN__"><div id="root"></div>');
-  app = await buildApp({ store, secrets, token: TOKEN, port: PORT, webDist: web, modelFactory: () => model });
+  app = await buildApp({ store, secrets, token: TOKEN, port: PORT, webDist: web, modelFactory: (c) => models[c.provider] ?? model });
 });
 
 afterEach(async () => {
@@ -72,9 +74,35 @@ async function connectGemini() {
     method: 'PUT',
     url: '/api/providers/gemini',
     headers: auth,
-    payload: { enabled: true, model: 'modelo-teste', apiKey: 'chave', active: true },
+    payload: { enabled: true, model: 'modelo-teste', apiKey: 'chave' },
   });
 }
+
+async function connectClaude() {
+  return app.inject({
+    method: 'PUT',
+    url: '/api/providers/claude',
+    headers: auth,
+    payload: { enabled: true, model: 'claude-teste', apiKey: 'sk-ant', paidAcknowledged: true },
+  });
+}
+
+async function newConversation() {
+  return (await app.inject({ method: 'POST', url: '/api/conversations', headers: auth, payload: {} })).json();
+}
+
+async function say(conversationId: string, content: string, mode?: string) {
+  const res = await app.inject({
+    method: 'POST',
+    url: `/api/conversations/${conversationId}/messages`,
+    headers: auth,
+    payload: mode ? { content, mode } : { content },
+  });
+  return parseEvents(res.body);
+}
+
+const textOf = (events: ChatStreamEvent[]) =>
+  events.filter((e) => e.type === 'delta').map((e) => (e as { text: string }).text).join('');
 
 describe('segurança', () => {
   it('recusa Host diferente do endereço local (DNS rebinding)', async () => {
@@ -100,14 +128,14 @@ describe('segurança', () => {
     const res = await connectGemini();
     expect(res.statusCode).toBe(200);
     expect(res.body).not.toContain('chave');
-    const gemini = res.json().find((p: { id: string }) => p.id === 'gemini');
-    expect(gemini).toMatchObject({ hasKey: true, active: true, model: 'modelo-teste' });
+    const gemini = res.json().providers.find((p: { id: string }) => p.id === 'gemini');
+    expect(gemini).toMatchObject({ hasKey: true, ready: true, model: 'modelo-teste' });
   });
 });
 
 describe('provedor pago (Claude)', () => {
   it('só ativa com confirmação explícita de cobrança', async () => {
-    const payload = { enabled: true, model: 'claude-teste', apiKey: 'sk-ant-falsa', active: true };
+    const payload = { enabled: true, model: 'claude-teste', apiKey: 'sk-ant-falsa' };
     const refused = await app.inject({ method: 'PUT', url: '/api/providers/claude', headers: auth, payload });
     expect(refused.statusCode).toBe(400);
     expect(await secrets.get('claude')).toBeNull();
@@ -119,8 +147,10 @@ describe('provedor pago (Claude)', () => {
       payload: { ...payload, paidAcknowledged: true },
     });
     expect(ok.statusCode).toBe(200);
-    const claude = ok.json().find((p: { id: string }) => p.id === 'claude');
-    expect(claude).toMatchObject({ paid: true, active: true, hasKey: true });
+    const claude = ok.json().providers.find((p: { id: string }) => p.id === 'claude');
+    expect(claude).toMatchObject({ paid: true, ready: true, hasKey: true });
+    // pago vira o inteligente automaticamente, nunca o rápido
+    expect(ok.json().routing).toEqual({ fast: null, smart: 'claude' });
   });
 
   it('permite salvar desativado sem confirmação', async () => {
@@ -199,5 +229,79 @@ describe('conversa', () => {
     await connectGemini();
     const res = await app.inject({ url: '/api/conversations/nao-existe/messages', headers: auth });
     expect(res.statusCode).toBe(404);
+  });
+});
+
+describe('roteamento automático', () => {
+  beforeEach(async () => {
+    await connectGemini();
+    await connectClaude();
+    models = { gemini: streamingModel(['resposta ', 'rápida']), claude: streamingModel(['resposta ', 'inteligente']) };
+  });
+
+  it('configura gratuito como rápido e pago como inteligente sozinho', async () => {
+    const res = await app.inject({ url: '/api/settings', headers: auth });
+    expect(res.json().routing).toEqual({ fast: 'gemini', smart: 'claude' });
+  });
+
+  it('saudação vai para o rápido, sem instrução de triagem', async () => {
+    const conv = await newConversation();
+    const events = await say(conv.id, 'oi, tudo bem?');
+    expect(textOf(events)).toBe('resposta rápida');
+    expect(events.find((e) => e.type === 'route')).toMatchObject({ tier: 'fast', provider: 'gemini', reason: 'mensagem simples' });
+    expect(models.claude!.doStreamCalls).toHaveLength(0);
+    expect(JSON.stringify(models.gemini!.doStreamCalls[0]?.prompt)).not.toContain('[[ESCALAR]]');
+  });
+
+  it('pedido complexo vai direto para o inteligente', async () => {
+    const conv = await newConversation();
+    const events = await say(conv.id, 'Planeja a arquitetura do meu app de delivery');
+    expect(textOf(events)).toBe('resposta inteligente');
+    expect(models.gemini!.doStreamCalls).toHaveLength(0);
+    const done = events.at(-1) as { message: { tier: string; routeReason: string } };
+    expect(done.message).toMatchObject({ tier: 'smart', routeReason: 'pedido de planejamento ou arquitetura' });
+  });
+
+  it('o rápido pode pedir ajuda: escala sem mostrar o marcador', async () => {
+    models.gemini = streamingModel(['[[ESCALAR]]']);
+    const conv = await newConversation();
+    const events = await say(conv.id, 'O que você acha da minha ideia de negócio?');
+    expect(textOf(events)).toBe('resposta inteligente');
+    expect(events.filter((e) => e.type === 'route').map((e) => (e as { tier: string }).tier)).toEqual(['fast', 'smart']);
+  });
+
+  it('seletor manual força o nível', async () => {
+    const conv = await newConversation();
+    const events = await say(conv.id, 'oi', 'smart');
+    expect(events.find((e) => e.type === 'route')).toMatchObject({ tier: 'smart', reason: 'você escolheu o inteligente' });
+  });
+
+  it('"gerar de novo" troca a resposta pela do inteligente', async () => {
+    const conv = await newConversation();
+    await say(conv.id, 'oi');
+    const res = await app.inject({ method: 'POST', url: `/api/conversations/${conv.id}/regenerate`, headers: auth, payload: {} });
+    const events = parseEvents(res.body);
+    expect(events[0]).toMatchObject({ type: 'start', userMessage: null });
+    expect(textOf(events)).toBe('resposta inteligente');
+    const saved = (await app.inject({ url: `/api/conversations/${conv.id}/messages`, headers: auth })).json();
+    expect(saved.map((m: { role: string; tier: string | null }) => `${m.role}:${m.tier}`)).toEqual(['user:null', 'assistant:smart']);
+  });
+
+  it('não deixa escolher como rápido uma IA que não está conectada', async () => {
+    const res = await app.inject({ method: 'PUT', url: '/api/routing', headers: auth, payload: { fast: 'groq', smart: 'claude' } });
+    expect(res.statusCode).toBe(400);
+  });
+});
+
+describe('título da conversa', () => {
+  it('ignora saudações e usa a primeira mensagem com conteúdo', async () => {
+    await connectGemini();
+    const conv = await newConversation();
+    await say(conv.id, 'oi, tudo bem?');
+    let list = (await app.inject({ url: '/api/conversations', headers: auth })).json();
+    expect(list[0].title).toBe('Nova conversa');
+    await say(conv.id, 'Quero um site para minha padaria');
+    list = (await app.inject({ url: '/api/conversations', headers: auth })).json();
+    expect(list[0].title).toBe('Quero um site para minha padaria');
   });
 });

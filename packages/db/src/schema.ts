@@ -56,6 +56,8 @@ export const messages = sqliteTable(
     content: text('content').notNull(),
     provider: text('provider'),
     model: text('model'),
+    tier: text('tier', { enum: ['fast', 'smart'] }),
+    routeReason: text('route_reason'),
     createdAt: createdAt(),
   },
   (t) => [index('messages_by_conversation').on(t.conversationId, t.createdAt)],
@@ -74,8 +76,24 @@ export const providerSettings = sqliteTable(
     provider: text('provider').notNull(),
     enabled: integer('enabled', { mode: 'boolean' }).notNull().default(false),
     model: text('model').notNull(),
-    active: integer('active', { mode: 'boolean' }).notNull().default(false),
     updatedAt: integer('updated_at', { mode: 'number' }).notNull(),
   },
   (t) => [primaryKey({ columns: [t.workspaceId, t.userId, t.provider] })],
+);
+
+/** Qual provedor responde em cada nível (rápido e inteligente), por usuário. */
+export const routingSettings = sqliteTable(
+  'routing_settings',
+  {
+    workspaceId: text('workspace_id')
+      .notNull()
+      .references(() => workspaces.id),
+    userId: text('user_id')
+      .notNull()
+      .references(() => users.id),
+    fastProvider: text('fast_provider'),
+    smartProvider: text('smart_provider'),
+    updatedAt: integer('updated_at', { mode: 'number' }).notNull(),
+  },
+  (t) => [primaryKey({ columns: [t.workspaceId, t.userId] })],
 );

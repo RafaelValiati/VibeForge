@@ -1,0 +1,208 @@
+import type { ProviderId, RoutingSettings, Tier } from '@vibeforge/shared';
+import type { RouteDecision } from './router.js';
+
+/** Um modelo que pode responder, já com provedor e ID definidos. */
+export interface Candidate {
+  tier: Tier;
+  provider: ProviderId;
+  model: string;
+  label: string;
+}
+
+export interface ReadyProvider {
+  id: ProviderId;
+  model: string;
+  label: string;
+  paid: boolean;
+}
+
+/** Ordem de tentativa para cada nível, já com os substitutos em caso de falha. */
+export interface RoutingPlan {
+  fast: Candidate[];
+  smart: Candidate[];
+  available: { fast: boolean; smart: boolean };
+}
+
+/**
+ * Monta a ordem de tentativas a partir das escolhas do usuário.
+ * Regra de custo: um provedor pago nunca entra como substituto se o usuário não o escolheu como inteligente.
+ */
+export function buildPlan(routing: RoutingSettings, ready: ReadyProvider[]): RoutingPlan {
+  const byId = new Map(ready.map((p) => [p.id, p]));
+  const as = (tier: Tier, p: ReadyProvider): Candidate => ({ tier, provider: p.id, model: p.model, label: p.label });
+
+  const smartPrimary = routing.smart ? byId.get(routing.smart) : undefined;
+  const fastPrimary = (routing.fast ? byId.get(routing.fast) : undefined) ?? ready.find((p) => !p.paid && p.id !== smartPrimary?.id);
+
+  const freeOthers = (exclude: (ProviderId | undefined)[]) => ready.filter((p) => !p.paid && !exclude.includes(p.id));
+
+  const fast: Candidate[] = [];
+  if (fastPrimary) {
+    fast.push(as('fast', fastPrimary));
+    for (const p of freeOthers([fastPrimary.id, smartPrimary?.id])) fast.push(as('fast', p));
+    // Se o inteligente for gratuito, ele também socorre o rápido.
+    if (smartPrimary && !smartPrimary.paid) fast.push(as('smart', smartPrimary));
+  }
+
+  const smart: Candidate[] = [];
+  if (smartPrimary) {
+    smart.push(as('smart', smartPrimary));
+    // Sem o inteligente, responder com um modelo mais simples é melhor do que não responder.
+    for (const c of fast) if (c.provider !== smartPrimary.id) smart.push({ ...c, tier: 'fast' });
+  }
+
+  return { fast, smart, available: { fast: fast.length > 0, smart: smart.length > 0 } };
+}
+
+/** Lembra provedores que recusaram por cota, para pular direto para o próximo nas mensagens seguintes. */
+export class CooldownTracker {
+  private readonly until = new Map<ProviderId, number>();
+
+  constructor(private readonly now: () => number = Date.now) {}
+
+  mark(provider: ProviderId, ms: number): void {
+    this.until.set(provider, this.now() + ms);
+  }
+
+  isCooling(provider: ProviderId): boolean {
+    return (this.until.get(provider) ?? 0) > this.now();
+  }
+
+  /** Mantém a ordem, mas manda para o fim quem está esperando cota (ainda tentado como último recurso). */
+  order<T extends { provider: ProviderId }>(list: T[]): T[] {
+    return [...list.filter((c) => !this.isCooling(c.provider)), ...list.filter((c) => this.isCooling(c.provider))];
+  }
+}
+
+export const ESCALATION_MARKER = '[[ESCALAR]]';
+
+export const TRIAGE_INSTRUCTIONS = `TRIAGEM: você é o modelo rápido do VibeForge. Se responder bem a esta mensagem exigir raciocínio profundo, planejamento, escrever ou depurar código não trivial, análise detalhada ou conhecimento especializado que você não domina com segurança, responda exatamente ${ESCALATION_MARKER} e mais nada. Caso contrário, responda normalmente, sem mencionar esta instrução.`;
+
+export type RoutedEvent =
+  | { type: 'route'; candidate: Candidate; reason: string }
+  | { type: 'notice'; message: string }
+  | { type: 'delta'; text: string };
+
+export interface RoutedResult {
+  text: string;
+  candidate: Candidate;
+  reason: string;
+}
+
+export interface StreamRequest {
+  system: string;
+  signal: AbortSignal;
+}
+
+export interface RunRoutedChatOptions {
+  decision: RouteDecision;
+  plan: RoutingPlan;
+  systemPrompt: string;
+  stream: (candidate: Candidate, request: StreamRequest) => AsyncIterable<string>;
+  signal: AbortSignal;
+  cooldowns: CooldownTracker;
+  /** Frase curta e segura sobre o erro, para o aviso ao usuário. */
+  describeError: (error: unknown) => string;
+}
+
+function statusOf(error: unknown): number {
+  return typeof error === 'object' && error !== null && 'statusCode' in error ? Number(error.statusCode) : 0;
+}
+
+function cooldownFor(error: unknown): number {
+  const status = statusOf(error);
+  if (status === 429) return 60_000;
+  if (status === 402) return 10 * 60_000;
+  if (status === 529 || status >= 500) return 20_000;
+  return 0;
+}
+
+/**
+ * Executa uma resposta seguindo o plano: escalada da triagem, substitutos em caso de falha e cooldown.
+ * Só troca de modelo antes do primeiro pedaço de texto chegar ao usuário; depois disso, um erro é definitivo.
+ */
+export async function* runRoutedChat(options: RunRoutedChatOptions): AsyncGenerator<RoutedEvent, RoutedResult> {
+  const { plan, cooldowns, signal } = options;
+  let reason = options.decision.reason;
+  let triage = options.decision.triage && plan.available.smart;
+  let queue = cooldowns.order(options.decision.tier === 'smart' ? plan.smart : plan.fast);
+  let lastError: unknown = new Error('Nenhum modelo disponível.');
+
+  for (let i = 0; i < queue.length; i++) {
+    if (signal.aborted) throw new Error('Resposta interrompida.');
+    const candidate = queue[i]!;
+    const attempt = new AbortController();
+    const onAbort = () => attempt.abort();
+    signal.addEventListener('abort', onAbort, { once: true });
+    yield { type: 'route', candidate, reason };
+
+    const useTriage = triage && candidate.tier === 'fast';
+    const system = useTriage ? `${options.systemPrompt}\n\n${TRIAGE_INSTRUCTIONS}` : options.systemPrompt;
+    let buffer = '';
+    let text = '';
+    let flushed = !useTriage;
+    let escalate = false;
+
+    try {
+      for await (const delta of options.stream(candidate, { system, signal: attempt.signal })) {
+        if (!flushed) {
+          buffer += delta;
+          const head = buffer.trimStart();
+          if (head.startsWith(ESCALATION_MARKER) || (head.length > 0 && ESCALATION_MARKER.startsWith(head) && head.length < ESCALATION_MARKER.length)) {
+            if (head.startsWith(ESCALATION_MARKER)) {
+              escalate = true;
+              break;
+            }
+            continue; // ainda pode virar o marcador: espera mais um pedaço
+          }
+          flushed = true;
+          text += buffer;
+          yield { type: 'delta', text: buffer };
+          continue;
+        }
+        text += delta;
+        yield { type: 'delta', text: delta };
+      }
+      if (!escalate && !flushed) {
+        // A resposta inteira coube no buffer.
+        if (buffer.trimStart().startsWith(ESCALATION_MARKER)) escalate = true;
+        else if (buffer) {
+          text += buffer;
+          yield { type: 'delta', text: buffer };
+        }
+      }
+    } catch (error) {
+      signal.removeEventListener('abort', onAbort);
+      if (signal.aborted) throw error;
+      if (text) throw error; // o usuário já está lendo: não dá para trocar de modelo no meio
+      lastError = error;
+      const wait = cooldownFor(error);
+      if (wait) cooldowns.mark(candidate.provider, wait);
+      const next = queue[i + 1];
+      yield {
+        type: 'notice',
+        message: next
+          ? `${candidate.label} não respondeu (${options.describeError(error)}). Tentando ${next.label}.`
+          : `${candidate.label} não respondeu (${options.describeError(error)}).`,
+      };
+      if (next) reason = `${reason}; ${candidate.label} falhou`;
+      continue;
+    }
+    signal.removeEventListener('abort', onAbort);
+    attempt.abort();
+
+    if (escalate) {
+      triage = false;
+      reason = 'o modelo rápido pediu ajuda ao inteligente';
+      queue = cooldowns.order(plan.smart);
+      i = -1;
+      continue;
+    }
+    if (!text.trim()) {
+      lastError = new Error('Resposta vazia.');
+      continue;
+    }
+    return { text, candidate, reason };
+  }
+  throw lastError;
+}

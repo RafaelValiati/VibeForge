@@ -46,11 +46,23 @@ describe('Store', () => {
     expect(await store.listMessages(other, conv.id)).toEqual([]);
   });
 
-  it('mantém um único provedor ativo', async () => {
-    await store.saveProviderSettings(LOCAL_ACTOR, { provider: 'gemini', enabled: true, model: 'a', active: true });
-    await store.saveProviderSettings(LOCAL_ACTOR, { provider: 'groq', enabled: true, model: 'b', active: true });
-    const rows = await store.listProviderSettings(LOCAL_ACTOR);
-    expect(rows.filter((r) => r.active).map((r) => r.provider)).toEqual(['groq']);
+  it('guarda o roteamento e o nível de cada resposta', async () => {
+    expect(await store.getRouting(LOCAL_ACTOR)).toEqual({ fast: null, smart: null });
+    await store.saveRouting(LOCAL_ACTOR, { fast: 'groq', smart: 'claude' });
+    await store.saveRouting(LOCAL_ACTOR, { fast: 'gemini', smart: 'claude' });
+    expect(await store.getRouting(LOCAL_ACTOR)).toEqual({ fast: 'gemini', smart: 'claude' });
+
+    const conv = await store.createConversation(LOCAL_ACTOR);
+    const msg = await store.addMessage(LOCAL_ACTOR, {
+      conversationId: conv.id,
+      role: 'assistant',
+      content: 'x',
+      tier: 'smart',
+      routeReason: 'código na mensagem',
+    });
+    expect((await store.listMessages(LOCAL_ACTOR, conv.id))[0]).toMatchObject({ tier: 'smart', routeReason: 'código na mensagem' });
+    await store.deleteMessage(LOCAL_ACTOR, conv.id, msg.id);
+    expect(await store.listMessages(LOCAL_ACTOR, conv.id)).toEqual([]);
   });
 
   it('reabre o mesmo arquivo sem perder dados', async () => {
