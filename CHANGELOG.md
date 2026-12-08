@@ -1,5 +1,19 @@
 # Registro de mudanças
 
+## 0.6.0 — O Rápido agora responde na hora
+
+- **O nível Rápido pede ao provedor para não raciocinar.** Era a causa da demora: modelos como o Gemini 3.x pensam alguns segundos antes da primeira palavra. Agora o Rápido desliga isso (Gemini Flash e Lite, GPT mini e nano). Se o modelo não aceitar, ele responde mesmo assim, sem erro.
+- **Menos entrada no Rápido:** só as últimas 8 mensagens da conversa, em vez de 40, e uma instrução de sistema curta. Menos texto para ler é resposta mais cedo.
+- O nível Inteligente continua pensando à vontade: a demora fica onde ela vale a pena.
+- **A lista de modelos marca quais "respondem na hora"**, e é esse o escolhido por padrão ao conectar uma IA.
+- 138 testes automatizados.
+
+## 0.5.4 — Falha do provedor não encerra mais a conversa
+
+- **Tenta de novo sozinho.** Quando o provedor falha por algo passageiro (sobrecarga, limite momentâneo, rede) e não há outra IA para assumir, o VibeForge insiste no mesmo provedor até duas vezes, com pausa entre elas, mostrando o que está fazendo. Chave errada não gera insistência, porque insistir não resolveria.
+- **Botão "Tentar de novo"** no aviso de erro: responde à última pergunta sem você digitar de novo e sem duplicar a mensagem na conversa.
+- 132 testes automatizados.
+
 ## 0.5.3 — A conversa não trava mais em silêncio
 
 - **Correção principal:** modelos que raciocinam antes de escrever (como o Gemini 3.x) deixavam a tela parada em "martelando a resposta" sem nunca mostrar nada. O VibeForge só olhava o texto e ignorava a fase de raciocínio. Agora ele avisa: "O Malho está pensando antes de responder...".

@@ -22,6 +22,7 @@ import {
   listModels,
   createLocalAgentAdapter,
   describeLocalAgentError,
+  noThinkingOptions,
   describeProviderError,
   streamChat,
   type LocalAgentAdapter,
@@ -56,7 +57,13 @@ export const SYSTEM_PROMPT = `Você é o VibeForge, um parceiro de projeto para 
 Fale em português do Brasil, de forma simples e direta. Explique decisões técnicas sem jargão desnecessário.
 Antes de propor algo grande, faça perguntas curtas para entender o objetivo. Seja honesto sobre riscos e limitações.`;
 
+/** Versão enxuta para o nível rápido: instrução menor, resposta mais cedo. */
+export const FAST_SYSTEM_PROMPT = `Você é o VibeForge, parceiro de projeto de quem constrói software conversando com IA.
+Responda em português do Brasil, de forma curta e direta.`;
+
 const HISTORY_LIMIT = 40;
+/** O nível rápido lê só o fim da conversa: menos entrada, primeira palavra mais cedo. */
+const FAST_HISTORY_LIMIT = 8;
 const TOKEN_PLACEHOLDER = '__VIBEFORGE_TOKEN__';
 
 export interface AppOptions {
@@ -72,6 +79,8 @@ export interface AppOptions {
   localAgent?: LocalAgentAdapter;
   /** Consulta a lista de modelos no provedor. Trocável nos testes. */
   catalog?: (provider: ProviderId, apiKey: string) => Promise<ModelCatalog>;
+  /** Espera entre tentativas no mesmo provedor. Zero nos testes. */
+  retryWaitMs?: (attempt: number) => number;
   /** Pasta vazia onde o agente local roda no modo conversa. */
   localAgentCwd?: string;
   logger?: boolean;
@@ -263,10 +272,15 @@ export async function buildApp(options: AppOptions): Promise<FastifyInstance> {
     const id = providerIdSchema.safeParse(request.params.id);
     const body = listModelsSchema.safeParse(request.body ?? {});
     if (!id.success || !body.success) return reply.code(400).send({ error: 'Dados inválidos.' });
-    if (PROVIDER_INFO[id.data].kind === 'local') return catalog(id.data, '');
+    const annotate = (result: ModelCatalog): ModelCatalog => ({
+      ...result,
+      // Marca quais respondem na hora, para o usuário não escolher um que pensa antes de falar.
+      models: result.models.map((m) => ({ ...m, fast: profileFor(id.data, m.id).speed >= 5 })),
+    });
+    if (PROVIDER_INFO[id.data].kind === 'local') return annotate(await catalog(id.data, ''));
     const apiKey = body.data.apiKey || (await secrets.get(id.data).catch(() => null));
     if (!apiKey) return reply.code(409).send({ error: 'Cole a chave de API para ver os modelos disponíveis.' });
-    return catalog(id.data, apiKey);
+    return annotate(await catalog(id.data, apiKey));
   });
 
   /** Teste rápido: confirma chave e modelo e mede a velocidade, com poucos tokens. */
@@ -366,7 +380,7 @@ export async function buildApp(options: AppOptions): Promise<FastifyInstance> {
       available: args.plan.available,
       previous: previousAnswer ? { tier: previousAnswer.tier, createdAt: previousAnswer.createdAt } : null,
     });
-    const turns = args.history.slice(-HISTORY_LIMIT).map((m) => ({ role: m.role, content: m.content }));
+    const allTurns = args.history.map((m) => ({ role: m.role, content: m.content }));
 
     let routeStarted = 0;
     let firstTokenMs: number | null = null;
@@ -375,9 +389,11 @@ export async function buildApp(options: AppOptions): Promise<FastifyInstance> {
         decision,
         plan: args.plan,
         systemPrompt: SYSTEM_PROMPT,
+        fastSystemPrompt: FAST_SYSTEM_PROMPT,
         signal: abort.signal,
         cooldowns,
         describeError: describeAnyError,
+        waitMs: options.retryWaitMs,
         stream: async function* (candidate, req) {
           if (PROVIDER_INFO[candidate.provider].kind === 'local') {
             // Espera a vez: uma execução por vez na assinatura do usuário.
@@ -389,7 +405,7 @@ export async function buildApp(options: AppOptions): Promise<FastifyInstance> {
               for await (const text of localAgent.stream({
                 model: candidate.model,
                 system: req.system,
-                history: turns,
+                history: allTurns.slice(-HISTORY_LIMIT),
                 signal: req.signal,
               })) {
                 yield { type: 'text' as const, text };
@@ -402,7 +418,15 @@ export async function buildApp(options: AppOptions): Promise<FastifyInstance> {
           const apiKey = await secrets.get(candidate.provider);
           if (!apiKey) throw Object.assign(new Error('sem chave'), { statusCode: 401 });
           const model = makeModel({ provider: candidate.provider, model: candidate.model, apiKey });
-          yield* streamChat({ model, system: req.system, history: turns, abortSignal: req.signal });
+          const fast = candidate.tier === 'fast';
+          yield* streamChat({
+            model,
+            system: req.system,
+            // Menos histórico no nível rápido: menos texto para o modelo ler é resposta mais cedo.
+            history: allTurns.slice(fast ? -FAST_HISTORY_LIMIT : -HISTORY_LIMIT),
+            abortSignal: req.signal,
+            providerOptions: fast ? noThinkingOptions(candidate.provider, candidate.model) : undefined,
+          });
         },
       });
       let step = await run.next();
@@ -490,10 +514,24 @@ export async function buildApp(options: AppOptions): Promise<FastifyInstance> {
 
     const messages = await store.listMessages(LOCAL_ACTOR, conversation.id);
     const last = messages.at(-1);
-    const question = messages.at(-2);
-    if (last?.role !== 'assistant' || question?.role !== 'user') {
-      return reply.code(409).send({ error: 'Não há resposta para gerar de novo.' });
+    if (!last) return reply.code(409).send({ error: 'Não há nada para responder.' });
+
+    // Quando a resposta falhou, a pergunta ficou sem par: aqui ela é respondida, sem duplicar nada.
+    if (last.role === 'user') {
+      await respond(request, reply, {
+        conversationId: conversation.id,
+        history: messages,
+        question: last.content,
+        mode: body.data.mode,
+        plan,
+        userMessage: null,
+        replacedMessageId: null,
+      });
+      return;
     }
+
+    const question = messages.at(-2);
+    if (question?.role !== 'user') return reply.code(409).send({ error: 'Não há resposta para gerar de novo.' });
     // Pedir outra resposta é sinal de que esta não serviu: entra no histórico do modelo.
     if (last.provider && last.model && last.tier) {
       await store.recordUsage(LOCAL_ACTOR, { provider: last.provider, model: last.model, tier: last.tier, outcome: 'redone' });

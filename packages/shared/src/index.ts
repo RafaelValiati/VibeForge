@@ -25,6 +25,8 @@ export interface ModelOption {
   label: string;
   /** Sem custo por uso no provedor. */
   free?: boolean;
+  /** Responde praticamente na hora: bom para o papel de Rápido. */
+  fast?: boolean;
 }
 
 export interface ModelCatalog {
