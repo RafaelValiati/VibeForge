@@ -544,3 +544,28 @@ describe('corpo vazio', () => {
     expect(res.statusCode).toBe(200);
   });
 });
+
+describe('modelo que pensa', () => {
+  it('manda o aviso de raciocínio para a tela antes do texto', async () => {
+    await connectGemini();
+    models.gemini = new MockLanguageModelV4({
+      doStream: async () => ({
+        stream: new ReadableStream({
+          start(controller) {
+            controller.enqueue({ type: 'reasoning-start', id: 'r' });
+            controller.enqueue({ type: 'text-start', id: 't' });
+            controller.enqueue({ type: 'text-delta', id: 't', delta: 'oi' });
+            controller.enqueue({ type: 'text-end', id: 't' });
+            controller.close();
+          },
+        }),
+      }),
+    });
+    const conv = await newConversation();
+    const events = await say(conv.id, 'oi');
+    const kinds = events.map((e) => e.type);
+    expect(kinds).toContain('thinking');
+    expect(kinds.indexOf('thinking')).toBeLessThan(kinds.indexOf('delta'));
+    expect(textOf(events)).toBe('oi');
+  });
+});

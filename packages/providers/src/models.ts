@@ -47,29 +47,74 @@ export interface StreamChatOptions {
   history: ChatTurn[];
   maxOutputTokens?: number;
   abortSignal?: AbortSignal;
+  /** Tempo sem nenhum sinal do provedor antes de desistir. */
+  stallMs?: number;
+  /** Tempo pensando sem produzir texto antes de desistir. */
+  thinkingMs?: number;
 }
 
 /**
  * Transmite a resposta do modelo pedaço a pedaço.
  * Erros do provedor (chave inválida, cota, rede) são lançados, nunca engolidos.
  */
-export async function* streamChat(options: StreamChatOptions): AsyncGenerator<string> {
+/** Texto da resposta, ou o aviso de que o modelo está raciocinando antes de escrever. */
+export type ChatChunk = { type: 'text'; text: string } | { type: 'thinking' };
+
+export async function* streamChat(options: StreamChatOptions): AsyncGenerator<ChatChunk> {
   const messages: ModelMessage[] = options.history.map((turn) => ({
     role: turn.role,
     content: turn.content,
   }));
-  const result = streamText({
-    model: options.model,
-    system: options.system,
-    messages,
-    maxOutputTokens: options.maxOutputTokens ?? 4096,
-    maxRetries: 1,
-    abortSignal: options.abortSignal,
-  });
-  for await (const part of result.fullStream) {
-    if (part.type === 'text-delta') yield part.text;
-    else if (part.type === 'error') throw part.error instanceof Error ? part.error : new Error(String(part.error));
-    else if (part.type === 'abort') throw new Error('Resposta interrompida.');
+
+  // Sem isto, um provedor que para de responder deixa a conversa pendurada para sempre.
+  const stallMs = options.stallMs ?? 60_000;
+  const thinkingMs = options.thinkingMs ?? 150_000;
+  const watchdog = new AbortController();
+  const signals = [watchdog.signal, options.abortSignal].filter(Boolean) as AbortSignal[];
+  let giveUp: string | null = null;
+  let lastSignal = Date.now();
+  const startedAt = Date.now();
+  let sawText = false;
+
+  const timer = setInterval(() => {
+    if (Date.now() - lastSignal > stallMs) {
+      giveUp = 'O provedor parou de responder no meio do caminho.';
+      watchdog.abort();
+    } else if (!sawText && Date.now() - startedAt > thinkingMs) {
+      giveUp = 'O modelo passou muito tempo pensando e não escreveu nada. Tente um modelo mais leve.';
+      watchdog.abort();
+    }
+  }, 1000);
+
+  try {
+    const result = streamText({
+      model: options.model,
+      system: options.system,
+      messages,
+      maxOutputTokens: options.maxOutputTokens ?? 4096,
+      maxRetries: 1,
+      abortSignal: AbortSignal.any(signals),
+    });
+    for await (const part of result.fullStream) {
+      lastSignal = Date.now();
+      if (part.type === 'text-delta') {
+        sawText = true;
+        yield { type: 'text', text: part.text };
+      } else if (part.type === 'reasoning-start') {
+        // O modelo está raciocinando: ainda não há texto, mas ele não travou.
+        yield { type: 'thinking' };
+      } else if (part.type === 'error') {
+        throw part.error instanceof Error ? part.error : new Error(String(part.error));
+      } else if (part.type === 'abort') {
+        throw new Error(giveUp ?? 'Resposta interrompida.');
+      }
+    }
+    if (giveUp) throw new Error(giveUp);
+  } catch (error) {
+    if (giveUp) throw new Error(giveUp);
+    throw error;
+  } finally {
+    clearInterval(timer);
   }
 }
 

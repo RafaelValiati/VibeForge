@@ -386,12 +386,14 @@ export async function buildApp(options: AppOptions): Promise<FastifyInstance> {
             localQueue = new Promise<void>((resolve) => (release = resolve));
             await turn;
             try {
-              yield* localAgent.stream({
+              for await (const text of localAgent.stream({
                 model: candidate.model,
                 system: req.system,
                 history: turns,
                 signal: req.signal,
-              });
+              })) {
+                yield { type: 'text' as const, text };
+              }
             } finally {
               release();
             }

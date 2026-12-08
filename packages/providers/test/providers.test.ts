@@ -35,8 +35,8 @@ export function mockModel(chunks: string[]) {
 describe('streamChat', () => {
   it('entrega os pedaços de texto na ordem', async () => {
     const parts: string[] = [];
-    for await (const text of streamChat({ model: mockModel(['Olá', ', ', 'mundo']), history: [{ role: 'user', content: 'oi' }] })) {
-      parts.push(text);
+    for await (const chunk of streamChat({ model: mockModel(['Olá', ', ', 'mundo']), history: [{ role: 'user', content: 'oi' }] })) {
+      if (chunk.type === 'text') parts.push(chunk.text);
     }
     expect(parts.join('')).toBe('Olá, mundo');
   });
@@ -193,5 +193,66 @@ describe('checkModel com modelo que pensa antes de responder', () => {
       },
     });
     expect(await checkModel(badKey)).toMatchObject({ ok: false, fatal: true });
+  });
+});
+
+describe('modelo que pensa antes de escrever', () => {
+  const streamOf = (parts: unknown[], neverEnd = false) =>
+    new MockLanguageModelV4({
+      doStream: async () => ({
+        stream: new ReadableStream({
+          start(controller) {
+            for (const part of parts) controller.enqueue(part);
+            if (!neverEnd) controller.close();
+          },
+        }),
+      }),
+    });
+
+  it('avisa que está raciocinando antes de qualquer texto', async () => {
+    const model = streamOf([
+      { type: 'reasoning-start', id: 'r' },
+      { type: 'reasoning-delta', id: 'r', delta: 'hmm' },
+      { type: 'reasoning-end', id: 'r' },
+      { type: 'text-start', id: 't' },
+      { type: 'text-delta', id: 't', delta: 'pronto' },
+      { type: 'text-end', id: 't' },
+    ]);
+    const kinds: string[] = [];
+    for await (const chunk of streamChat({ model, history: [{ role: 'user', content: 'oi' }] })) {
+      kinds.push(chunk.type);
+    }
+    // O aviso chega antes do texto: a tela não fica muda.
+    expect(kinds).toEqual(['thinking', 'text']);
+  });
+
+  it('desiste quando o provedor para de responder no meio', async () => {
+    const model = streamOf([{ type: 'text-start', id: 't' }], true);
+    const run = async () => {
+      for await (const _ of streamChat({
+        model,
+        history: [{ role: 'user', content: 'oi' }],
+        stallMs: 300,
+        thinkingMs: 10_000,
+      })) {
+        // consome
+      }
+    };
+    await expect(run()).rejects.toThrow(/parou de responder/);
+  });
+
+  it('desiste quando pensa sem nunca escrever', async () => {
+    const model = streamOf([{ type: 'reasoning-start', id: 'r' }], true);
+    const run = async () => {
+      for await (const chunk of streamChat({
+        model,
+        history: [{ role: 'user', content: 'oi' }],
+        stallMs: 10_000,
+        thinkingMs: 300,
+      })) {
+        void chunk;
+      }
+    };
+    await expect(run()).rejects.toThrow(/pensando/);
   });
 });

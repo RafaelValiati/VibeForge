@@ -128,7 +128,7 @@ export function ChatView(props: Props) {
                       {streaming.text ? (
                         <Markdown remarkPlugins={[remarkGfm]}>{streaming.text}</Markdown>
                       ) : (
-                        <Thinking />
+                        <Thinking reasoning={streaming.thinking} />
                       )}
                     </div>
                   </div>
@@ -363,6 +363,10 @@ function AssistantAvatar() {
   );
 }
 
-function Thinking() {
-  return <span className="font-display text-ink-400">O Malho está martelando a resposta...</span>;
+function Thinking({ reasoning }: { reasoning: boolean }) {
+  return (
+    <span className="font-display text-ink-400">
+      {reasoning ? 'O Malho está pensando antes de responder...' : 'O Malho está martelando a resposta...'}
+    </span>
+  );
 }
