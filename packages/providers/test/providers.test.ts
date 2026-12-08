@@ -197,12 +197,13 @@ describe('checkModel com modelo que pensa antes de responder', () => {
 });
 
 describe('modelo que pensa antes de escrever', () => {
+  type StreamPart = Parameters<ReadableStreamDefaultController<never>['enqueue']>[0];
   const streamOf = (parts: unknown[], neverEnd = false) =>
     new MockLanguageModelV4({
       doStream: async () => ({
         stream: new ReadableStream({
           start(controller) {
-            for (const part of parts) controller.enqueue(part);
+            for (const part of parts) controller.enqueue(part as StreamPart);
             if (!neverEnd) controller.close();
           },
         }),
