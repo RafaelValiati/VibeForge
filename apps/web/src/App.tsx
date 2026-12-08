@@ -21,6 +21,8 @@ export interface StreamingState {
   replacedMessageId: string | null;
   route: { tier: Tier; provider: ProviderId; model: string; reason: string } | null;
   notices: string[];
+  /** O modelo está raciocinando antes de escrever. */
+  thinking: boolean;
 }
 
 const MODE_KEY = 'vibeforge.mode';
@@ -141,17 +143,34 @@ export function App() {
             setMessages((list) => [...list, userMessage]);
             void refreshConversations();
           }
-          update({ id: event.assistantMessageId, text: '', replacedMessageId: event.replacedMessageId, route: null, notices: [] });
+          update({
+            id: event.assistantMessageId,
+            text: '',
+            replacedMessageId: event.replacedMessageId,
+            route: null,
+            notices: [],
+            thinking: false,
+          });
           break;
         case 'route':
           // Uma nova rota recomeça a resposta (escalada ou troca de provedor).
-          if (current) update({ ...current, text: '', route: { tier: event.tier, provider: event.provider, model: event.model, reason: event.reason } });
+          if (current) {
+            update({
+              ...current,
+              text: '',
+              thinking: false,
+              route: { tier: event.tier, provider: event.provider, model: event.model, reason: event.reason },
+            });
+          }
+          break;
+        case 'thinking':
+          if (current) update({ ...current, thinking: true });
           break;
         case 'notice':
           if (current) update({ ...current, notices: [...current.notices, event.message] });
           break;
         case 'delta':
-          if (current) update({ ...current, text: current.text + event.text });
+          if (current) update({ ...current, text: current.text + event.text, thinking: false });
           break;
         case 'done':
           setMessages((list) => [...list.filter((m) => m.id !== current?.replacedMessageId), event.message]);

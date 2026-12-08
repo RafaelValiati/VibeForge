@@ -94,6 +94,7 @@ export const TRIAGE_INSTRUCTIONS = `TRIAGEM: você é o modelo rápido do VibeFo
 
 export type RoutedEvent =
   | { type: 'route'; candidate: Candidate; reason: string }
+  | { type: 'thinking' }
   /** Resultado de uma tentativa que não virou a resposta final (para o histórico de desempenho). */
   | { type: 'outcome'; candidate: Candidate; outcome: 'failed' | 'escalated' }
   | { type: 'notice'; message: string }
@@ -110,11 +111,14 @@ export interface StreamRequest {
   signal: AbortSignal;
 }
 
+/** Texto da resposta, ou o aviso de que o modelo está raciocinando antes de escrever. */
+export type StreamChunk = { type: 'text'; text: string } | { type: 'thinking' };
+
 export interface RunRoutedChatOptions {
   decision: RouteDecision;
   plan: RoutingPlan;
   systemPrompt: string;
-  stream: (candidate: Candidate, request: StreamRequest) => AsyncIterable<string>;
+  stream: (candidate: Candidate, request: StreamRequest) => AsyncIterable<StreamChunk>;
   signal: AbortSignal;
   cooldowns: CooldownTracker;
   /** Frase curta e segura sobre o erro, para o aviso ao usuário. */
@@ -161,7 +165,12 @@ export async function* runRoutedChat(options: RunRoutedChatOptions): AsyncGenera
     let escalate = false;
 
     try {
-      for await (const delta of options.stream(candidate, { system, signal: attempt.signal })) {
+      for await (const chunk of options.stream(candidate, { system, signal: attempt.signal })) {
+        if (chunk.type === 'thinking') {
+          yield { type: 'thinking' };
+          continue;
+        }
+        const delta = chunk.text;
         if (!flushed) {
           buffer += delta;
           const head = buffer.trimStart();

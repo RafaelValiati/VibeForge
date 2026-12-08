@@ -235,6 +235,8 @@ export type ChatStreamEvent =
   /** Pode chegar mais de uma vez: quando o rápido pede ajuda ou um provedor falha, a resposta recomeça. */
   | { type: 'route'; tier: Tier; provider: ProviderId; model: string; reason: string }
   | { type: 'notice'; message: string }
+  /** O modelo começou a raciocinar: ainda não há texto, mas ele não travou. */
+  | { type: 'thinking' }
   | { type: 'delta'; text: string }
   | { type: 'done'; message: ChatMessage }
   | { type: 'error'; message: string };

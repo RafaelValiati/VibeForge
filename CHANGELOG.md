@@ -1,5 +1,12 @@
 # Registro de mudanças
 
+## 0.5.3 — A conversa não trava mais em silêncio
+
+- **Correção principal:** modelos que raciocinam antes de escrever (como o Gemini 3.x) deixavam a tela parada em "martelando a resposta" sem nunca mostrar nada. O VibeForge só olhava o texto e ignorava a fase de raciocínio. Agora ele avisa: "O Malho está pensando antes de responder...".
+- **Limite de tempo na conversa.** Antes, um provedor que parasse no meio deixava a resposta pendurada para sempre. Agora, 60 segundos sem nenhum sinal, ou 150 segundos pensando sem escrever, encerram com uma mensagem clara e passam a vez para outra IA.
+- As duas situações têm mensagens próprias: "o provedor parou de responder no meio do caminho" e "o modelo passou muito tempo pensando e não escreveu nada. Tente um modelo mais leve".
+- 128 testes automatizados.
+
 ## 0.5.2 — O teste rápido não desconecta mais uma IA que funciona
 
 - **Correção principal:** uma demora no teste rápido tirava a IA do time inteiro. Agora só falha definitiva (chave ou modelo errados) desconecta; lentidão vira um aviso, e a IA continua sendo usada.

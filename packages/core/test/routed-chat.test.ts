@@ -25,7 +25,7 @@ function streamFrom(script: Script, calls: Array<{ provider: string; system: str
     if (plan instanceof Error) throw plan;
     for (const chunk of plan ?? []) {
       if (req.signal.aborted) return;
-      yield chunk;
+      yield { type: 'text' as const, text: chunk };
     }
   };
 }
