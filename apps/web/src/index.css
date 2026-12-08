@@ -1,23 +1,32 @@
 @import 'tailwindcss';
+@import '@fontsource-variable/bricolage-grotesque';
 
 @theme {
-  --font-sans: 'Inter', 'Segoe UI Variable', 'Segoe UI', system-ui, -apple-system, sans-serif;
-  --font-mono: 'JetBrains Mono', 'Cascadia Code', Consolas, ui-monospace, monospace;
+  --font-sans: 'Segoe UI Variable', 'Segoe UI', system-ui, -apple-system, sans-serif;
+  --font-display: 'Bricolage Grotesque Variable', 'Segoe UI', system-ui, sans-serif;
+  --font-mono: 'Cascadia Code', 'JetBrains Mono', Consolas, ui-monospace, monospace;
 
-  --color-ink-950: #0b0a09;
-  --color-ink-900: #13110f;
-  --color-ink-850: #1a1714;
-  --color-ink-800: #221e1a;
-  --color-ink-700: #302a24;
-  --color-ink-600: #463e36;
-  --color-ink-400: #8f8478;
-  --color-ink-300: #b5aa9d;
-  --color-ink-100: #ede6dd;
+  /* Carvão e ferro: a oficina */
+  --color-ink-950: #15110e;
+  --color-ink-900: #1c1713;
+  --color-ink-850: #221c17;
+  --color-ink-800: #2a231d;
+  --color-ink-700: #3a3028;
+  --color-ink-600: #54463a;
+  --color-ink-400: #9a8b7c;
+  --color-ink-300: #c2b4a4;
+  --color-ink-100: #ede3d6;
 
-  --color-forge-300: #fcd34d;
-  --color-forge-400: #fbbf24;
-  --color-forge-500: #f59e0b;
-  --color-forge-600: #ea580c;
+  /* Aço: o que está frio, parado ou é metal */
+  --color-steel-300: #c5ced7;
+  --color-steel-400: #8e9ba8;
+  --color-steel-600: #4f5b66;
+
+  /* Brasa: o que está quente, em trabalho */
+  --color-forge-300: #ffd36b;
+  --color-forge-400: #f7b04f;
+  --color-forge-500: #f2994a;
+  --color-forge-600: #e2552b;
 }
 
 html,
@@ -29,6 +38,18 @@ body,
 body {
   @apply bg-ink-950 text-ink-100 font-sans antialiased;
   font-size: 15px;
+}
+
+.font-display {
+  font-family: var(--font-display);
+  font-optical-sizing: auto;
+}
+
+/* Brilho de brasa vindo de baixo, como a luz da forja no chão da oficina. */
+.forge-floor {
+  background:
+    radial-gradient(120% 60% at 50% 110%, rgb(226 85 43 / 0.16), transparent 60%),
+    radial-gradient(60% 40% at 50% 100%, rgb(255 211 107 / 0.06), transparent 70%);
 }
 
 ::selection {
@@ -46,11 +67,64 @@ body {
   background-image: linear-gradient(135deg, var(--color-forge-400), var(--color-forge-600));
 }
 
-.forge-text {
-  background-image: linear-gradient(135deg, var(--color-forge-300), var(--color-forge-600));
-  -webkit-background-clip: text;
-  background-clip: text;
-  color: transparent;
+/* ---------- Malho, o ferreiro ---------- */
+
+.malho-arm {
+  transform-box: view-box;
+  transform-origin: 104px 100px;
+}
+.malho-working .malho-arm {
+  animation: malho-strike 0.9s cubic-bezier(0.5, 0, 0.75, 0) infinite;
+}
+.malho-sparks {
+  opacity: 0;
+}
+.malho-working .malho-sparks {
+  animation: malho-sparks 0.9s linear infinite;
+}
+.malho-working .malho-bar {
+  animation: malho-glow 0.9s ease-out infinite;
+}
+@keyframes malho-strike {
+  0% { transform: rotate(-38deg); }
+  55% { transform: rotate(-42deg); }
+  78% { transform: rotate(0deg); }
+  100% { transform: rotate(-38deg); }
+}
+@keyframes malho-sparks {
+  0%, 76% { opacity: 0; transform: scale(0.6); }
+  80% { opacity: 1; transform: scale(1); }
+  100% { opacity: 0; transform: scale(1.25); }
+}
+@keyframes malho-glow {
+  0%, 76% { fill: #e2552b; }
+  80% { fill: #ffd36b; }
+  100% { fill: #e2552b; }
+}
+.malho-sparks {
+  transform-box: view-box;
+  transform-origin: 150px 150px;
+}
+
+/* Avatar: uma batidinha de cabeça enquanto trabalha */
+.malho-head-working {
+  animation: malho-nod 0.9s ease-in-out infinite;
+}
+@keyframes malho-nod {
+  0%, 70%, 100% { transform: translateY(0); }
+  80% { transform: translateY(1.5px); }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .malho-working .malho-arm,
+  .malho-working .malho-sparks,
+  .malho-working .malho-bar,
+  .malho-head-working {
+    animation: none;
+  }
+  .malho-working .malho-sparks {
+    opacity: 1;
+  }
 }
 
 /* Texto das respostas da IA */

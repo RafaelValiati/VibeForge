@@ -10,6 +10,7 @@ import type {
 } from '@vibeforge/shared';
 import { api, streamChat, type ChatRequest } from './api';
 import { ChatView } from './components/ChatView';
+import { ForgePanel } from './components/ForgePanel';
 import { SettingsDialog } from './components/SettingsDialog';
 import { Sidebar } from './components/Sidebar';
 
@@ -23,6 +24,30 @@ export interface StreamingState {
 }
 
 const MODE_KEY = 'vibeforge.mode';
+const PANEL_KEY = 'vibeforge.panel';
+
+type PanelPref = 'auto' | 'open' | 'closed';
+
+function loadPanelPref(): PanelPref {
+  try {
+    const saved = localStorage.getItem(PANEL_KEY);
+    return saved === 'open' || saved === 'closed' ? saved : 'auto';
+  } catch {
+    return 'auto';
+  }
+}
+
+function useWideScreen() {
+  const query = '(min-width: 1280px)';
+  const [wide, setWide] = useState(() => window.matchMedia(query).matches);
+  useEffect(() => {
+    const media = window.matchMedia(query);
+    const onChange = () => setWide(media.matches);
+    media.addEventListener('change', onChange);
+    return () => media.removeEventListener('change', onChange);
+  }, []);
+  return wide;
+}
 
 function loadMode(): RoutingMode {
   try {
@@ -47,6 +72,8 @@ export function App() {
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [sidebarOpen, setSidebarOpen] = useState(false);
   const [mode, setModeState] = useState<RoutingMode>(loadMode);
+  const [panelPref, setPanelPref] = useState<PanelPref>(loadPanelPref);
+  const wide = useWideScreen();
   const abortRef = useRef<AbortController | null>(null);
   const streamingRef = useRef<StreamingState | null>(null);
 
@@ -202,6 +229,19 @@ export function App() {
 
   const stop = useCallback(() => abortRef.current?.abort(), []);
 
+  // O painel aparece sozinho em telas largas quando a conversa engrena; quem fechar, decide.
+  const answerCount = messages.filter((m) => m.role === 'assistant').length;
+  const panelOpen = panelPref === 'open' || (panelPref === 'auto' && wide && answerCount >= 2);
+  const togglePanel = () => {
+    const next: PanelPref = panelOpen ? 'closed' : 'open';
+    setPanelPref(next);
+    try {
+      localStorage.setItem(PANEL_KEY, next);
+    } catch {
+      // preferência só desta sessão
+    }
+  };
+
   return (
     <div className="flex h-full overflow-hidden">
       <Sidebar
@@ -232,7 +272,12 @@ export function App() {
         onDismissError={() => setError(null)}
         onOpenSettings={() => setSettingsOpen(true)}
         onOpenSidebar={() => setSidebarOpen(true)}
+        panelOpen={panelOpen}
+        onTogglePanel={togglePanel}
       />
+      {panelOpen && (messages.length > 0 || streaming) && (
+        <ForgePanel messages={messages} streaming={streaming} settings={settings} overlay={!wide} onClose={togglePanel} />
+      )}
       {settingsOpen && (
         <SettingsDialog settings={settings} onClose={() => setSettingsOpen(false)} onSaved={setSettings} />
       )}

@@ -1,5 +1,12 @@
 # Registro de mudanças
 
+## 0.4.0 — Interface da forja
+
+- **Malho, o ferreiro:** mascote original em SVG. Aparece na bigorna na tela inicial, é o avatar das respostas e **martela com faíscas** enquanto a IA responde (sem animação para quem prefere movimento reduzido).
+- **Identidade de forja:** paleta carvão, ferro, aço e brasa; fonte Bricolage Grotesque nos títulos; logo de bigorna; botão de enviar com martelo.
+- **Painel "Na bigorna":** aparece sozinho em telas largas quando a conversa engrena e pode ser fechado (vira gaveta no celular). Mostra o que está acontecendo agora, quem trabalhou na conversa, quanto saiu de IAs gratuitas e o último plano proposto, como lista de etapas. Usa só dados que já existem, sem gastar cota.
+- Limpeza visual: sem palavra destacada no título, sem rótulos em caixa alta, etiquetas sem pontinhos separadores.
+
 ## 0.3.0 — Etapa 1.6: time montado automaticamente
 
 - Novos provedores por chave de API: **OpenAI (GPT)** e **Vercel v0**, ambos marcados como pagos e ativados só com confirmação de cobrança.

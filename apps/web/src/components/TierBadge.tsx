@@ -26,8 +26,8 @@ export function TierBadge({
     >
       <Icon size={12} className={live ? 'animate-pulse' : ''} aria-hidden="true" />
       <span className="font-medium">{TIER_LABEL[tier]}</span>
-      {provider && <span className="opacity-70">· {PROVIDER_INFO[provider].label}</span>}
-      {reason && <span className="hidden truncate opacity-60 sm:inline">· {reason}</span>}
+      {provider && <span className="opacity-75">{PROVIDER_INFO[provider].label}</span>}
+      {reason && <span className="hidden truncate border-l border-current/25 pl-1.5 opacity-60 sm:inline">{reason}</span>}
     </span>
   );
 }
