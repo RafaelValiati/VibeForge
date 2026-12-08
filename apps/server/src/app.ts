@@ -100,7 +100,12 @@ export async function buildApp(options: AppOptions): Promise<FastifyInstance> {
     const id = providerIdSchema.safeParse(request.params.id);
     const body = providerSettingsSchema.safeParse(request.body);
     if (!id.success || !body.success) return reply.code(400).send({ error: 'Dados inválidos.' });
-    const { apiKey, enabled, model, active } = body.data;
+    const { apiKey, enabled, model, active, paidAcknowledged } = body.data;
+    if (enabled && PROVIDER_INFO[id.data].paid && paidAcknowledged !== true) {
+      return reply.code(400).send({
+        error: `${PROVIDER_INFO[id.data].label} é cobrado por uso. Confirme que entende a cobrança antes de ativar.`,
+      });
+    }
     try {
       if (apiKey === '') await secrets.delete(id.data);
       else if (apiKey) await secrets.set(id.data, apiKey);

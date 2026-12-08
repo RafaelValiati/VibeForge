@@ -56,8 +56,8 @@ describe('streamChat', () => {
 });
 
 describe('createLanguageModel', () => {
-  it('cria modelos dos três provedores sem chamar a rede', () => {
-    for (const provider of ['gemini', 'groq', 'openrouter'] as const) {
+  it('cria modelos de todos os provedores sem chamar a rede', () => {
+    for (const provider of ['gemini', 'groq', 'openrouter', 'claude'] as const) {
       const model = createLanguageModel({ provider, model: 'qualquer-modelo', apiKey: 'chave-falsa' });
       expect(typeof model).toBe('object');
     }

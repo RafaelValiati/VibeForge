@@ -1,25 +1,42 @@
 import { z } from 'zod';
 
 /** Provedores de modelo suportados na etapa 1. */
-export const PROVIDER_IDS = ['gemini', 'groq', 'openrouter'] as const;
+export const PROVIDER_IDS = ['gemini', 'groq', 'openrouter', 'claude'] as const;
 export type ProviderId = (typeof PROVIDER_IDS)[number];
 export const providerIdSchema = z.enum(PROVIDER_IDS);
 
-export const PROVIDER_INFO: Record<ProviderId, { label: string; keyUrl: string; modelHint: string }> = {
+export interface ProviderInfo {
+  label: string;
+  keyUrl: string;
+  modelHint: string;
+  /** Cobrado por uso desde a primeira chamada: exige confirmação explícita para ativar. */
+  paid: boolean;
+}
+
+export const PROVIDER_INFO: Record<ProviderId, ProviderInfo> = {
   gemini: {
     label: 'Google Gemini',
     keyUrl: 'https://aistudio.google.com/apikey',
     modelHint: 'ID de um modelo do seu plano, conforme o catálogo do Google AI Studio',
+    paid: false,
   },
   groq: {
     label: 'Groq',
     keyUrl: 'https://console.groq.com/keys',
     modelHint: 'ID de um modelo listado em console.groq.com/docs/models',
+    paid: false,
   },
   openrouter: {
     label: 'OpenRouter',
     keyUrl: 'https://openrouter.ai/keys',
     modelHint: 'openrouter/free usa só modelos gratuitos',
+    paid: false,
+  },
+  claude: {
+    label: 'Claude (Anthropic)',
+    keyUrl: 'https://platform.claude.com/',
+    modelHint: 'ID de um modelo Claude, por exemplo claude-sonnet-5-5 (lista em docs.claude.com)',
+    paid: true,
   },
 };
 
@@ -42,11 +59,8 @@ export interface Conversation {
   updatedAt: number;
 }
 
-export interface ProviderStatus {
+export interface ProviderStatus extends ProviderInfo {
   id: ProviderId;
-  label: string;
-  keyUrl: string;
-  modelHint: string;
   enabled: boolean;
   model: string | null;
   hasKey: boolean;
@@ -67,6 +81,8 @@ export const providerSettingsSchema = z.object({
   /** Ausente = mantém a chave atual. String vazia = apaga a chave. */
   apiKey: z.string().trim().max(500).optional(),
   active: z.boolean().optional(),
+  /** Obrigatório para habilitar um provedor pago: o usuário confirma que entende a cobrança por uso. */
+  paidAcknowledged: z.boolean().optional(),
 });
 export type ProviderSettingsInput = z.infer<typeof providerSettingsSchema>;
 

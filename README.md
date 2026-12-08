@@ -7,7 +7,7 @@ Parceiro de projeto para vibe coders. Você conversa sobre a sua ideia; por trá
 ## Requisitos
 
 - Node.js 22 ou mais novo
-- Uma chave de API do Google Gemini, Groq ou OpenRouter (contas gratuitas servem)
+- Uma chave de API do Google Gemini, Groq ou OpenRouter (contas gratuitas servem), ou do Claude (Anthropic), que é cobrado por uso
 
 ## Como rodar
 
@@ -51,6 +51,7 @@ packages/
 - O servidor só aceita conexões do próprio computador (127.0.0.1) e confere o cabeçalho `Host`, o que bloqueia ataques de DNS rebinding.
 - Cada execução gera um token aleatório; toda chamada à API exige esse token.
 - As chaves de API ficam no cofre do sistema (Gerenciador de Credenciais no Windows, Keychain no macOS) e nunca voltam para o navegador.
+- O Claude entra só por chave de API da plataforma da Anthropic, com confirmação explícita de cobrança. O VibeForge não usa o login da assinatura do Claude (Pro/Max), porque a Anthropic não permite isso em aplicativos de terceiros.
 - Conversas ficam em `~/.vibeforge/state.sqlite`, sem criptografia adicional. O conteúdo das mensagens é enviado ao provedor de IA escolhido.
 
 ## Licença

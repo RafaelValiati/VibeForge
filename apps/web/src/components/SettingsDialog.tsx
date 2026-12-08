@@ -54,7 +54,12 @@ export function SettingsDialog({ providers, onClose, onSaved }: Props) {
                   : 'border-ink-800 text-ink-300 hover:border-ink-600 hover:text-ink-100'
               }`}
             >
-              <span>{p.label}</span>
+              <span className="flex items-center gap-2">
+                {p.label}
+                {p.paid && (
+                  <span className="rounded-md border border-forge-500/40 px-1.5 py-px text-[11px] text-forge-300">pago</span>
+                )}
+              </span>
               {p.active && p.enabled && p.hasKey && <Check size={15} className="text-emerald-400" aria-label="em uso" />}
             </button>
           ))}
@@ -70,18 +75,24 @@ function ProviderForm({ provider, onSaved }: { provider: ProviderStatus; onSaved
   const [model, setModel] = useState(provider.model ?? (provider.id === 'openrouter' ? 'openrouter/free' : ''));
   const [status, setStatus] = useState<{ kind: 'ok' | 'error'; text: string } | null>(null);
   const [saving, setSaving] = useState(false);
+  const [paidAck, setPaidAck] = useState(false);
 
   const save = async (use: boolean) => {
     setStatus(null);
+    const enabled = use || provider.enabled;
     if (!model.trim()) return setStatus({ kind: 'error', text: 'Informe o ID do modelo.' });
     if (use && !provider.hasKey && !apiKey.trim()) return setStatus({ kind: 'error', text: 'Cole a chave de API.' });
+    if (enabled && provider.paid && !paidAck) {
+      return setStatus({ kind: 'error', text: 'Marque a confirmação de cobrança para usar este provedor.' });
+    }
     setSaving(true);
     try {
       const result = await api.saveProvider(provider.id, {
-        enabled: use || provider.enabled,
+        enabled,
         model: model.trim(),
         apiKey: apiKey.trim() || undefined,
         active: use,
+        paidAcknowledged: provider.paid ? paidAck : undefined,
       });
       onSaved(result);
       setApiKey('');
@@ -142,6 +153,24 @@ function ProviderForm({ provider, onSaved }: { provider: ProviderStatus; onSaved
         />
         <p className="mt-1.5 text-xs text-ink-400">{provider.modelHint}</p>
       </div>
+
+      {provider.paid && (
+        <div className="rounded-xl border border-forge-500/30 bg-forge-500/5 p-3.5 text-sm">
+          <p className="text-ink-300">
+            Este provedor cobra por uso desde a primeira mensagem, na sua conta da plataforma de desenvolvedores. A
+            assinatura do app (Pro/Max) não serve aqui. Configure um limite de gastos no site do provedor antes de ativar.
+          </p>
+          <label className="mt-3 flex cursor-pointer items-start gap-2.5 text-ink-100">
+            <input
+              type="checkbox"
+              checked={paidAck}
+              onChange={(e) => setPaidAck(e.target.checked)}
+              className="mt-0.5 h-4 w-4 accent-amber-500"
+            />
+            Entendo que o uso é cobrado na minha conta.
+          </label>
+        </div>
+      )}
 
       {status && (
         <p role="status" className={`text-sm ${status.kind === 'ok' ? 'text-emerald-400' : 'text-red-300'}`}>

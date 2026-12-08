@@ -105,6 +105,35 @@ describe('segurança', () => {
   });
 });
 
+describe('provedor pago (Claude)', () => {
+  it('só ativa com confirmação explícita de cobrança', async () => {
+    const payload = { enabled: true, model: 'claude-teste', apiKey: 'sk-ant-falsa', active: true };
+    const refused = await app.inject({ method: 'PUT', url: '/api/providers/claude', headers: auth, payload });
+    expect(refused.statusCode).toBe(400);
+    expect(await secrets.get('claude')).toBeNull();
+
+    const ok = await app.inject({
+      method: 'PUT',
+      url: '/api/providers/claude',
+      headers: auth,
+      payload: { ...payload, paidAcknowledged: true },
+    });
+    expect(ok.statusCode).toBe(200);
+    const claude = ok.json().find((p: { id: string }) => p.id === 'claude');
+    expect(claude).toMatchObject({ paid: true, active: true, hasKey: true });
+  });
+
+  it('permite salvar desativado sem confirmação', async () => {
+    const res = await app.inject({
+      method: 'PUT',
+      url: '/api/providers/claude',
+      headers: auth,
+      payload: { enabled: false, model: 'claude-teste' },
+    });
+    expect(res.statusCode).toBe(200);
+  });
+});
+
 describe('conversa', () => {
   it('exige um provedor conectado antes de conversar', async () => {
     const conv = (await app.inject({ method: 'POST', url: '/api/conversations', headers: auth, payload: {} })).json();
