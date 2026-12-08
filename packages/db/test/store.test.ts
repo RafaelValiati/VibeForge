@@ -66,7 +66,7 @@ describe('Store', () => {
   });
 
   it('guarda saúde e histórico de uso dos modelos', async () => {
-    await store.saveHealth(LOCAL_ACTOR, 'groq', { model: 'm', ok: true, latencyMs: 420, error: null, checkedAt: 1 });
+    await store.saveHealth(LOCAL_ACTOR, 'groq', { model: 'm', ok: true, latencyMs: 420, error: null, fatal: false, checkedAt: 1 });
     expect((await store.listHealth(LOCAL_ACTOR)).get('groq')).toMatchObject({ ok: true, latencyMs: 420 });
 
     for (const ms of [200, 400]) await store.recordUsage(LOCAL_ACTOR, { provider: 'groq', model: 'm', tier: 'fast', outcome: 'answered', firstTokenMs: ms });

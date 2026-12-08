@@ -38,8 +38,8 @@ describe('assembleTeam', () => {
 
   it('o mais rápido medido desempata entre dois fortes', () => {
     const team = assembleTeam([
-      member('claude', 'claude-sonnet-5-5', true, { health: { model: 'claude-sonnet-5-5', ok: true, latencyMs: 2500, error: null, checkedAt: 0 } }),
-      member('openai', 'gpt-5', true, { health: { model: 'gpt-5', ok: true, latencyMs: 700, error: null, checkedAt: 0 } }),
+      member('claude', 'claude-sonnet-5-5', true, { health: { model: 'claude-sonnet-5-5', ok: true, latencyMs: 2500, error: null, fatal: false, checkedAt: 0 } }),
+      member('openai', 'gpt-5', true, { health: { model: 'gpt-5', ok: true, latencyMs: 700, error: null, fatal: false, checkedAt: 0 } }),
     ]);
     expect(team.routing.smart).toBe('openai');
   });
@@ -66,11 +66,11 @@ describe('assembleTeam', () => {
 
   it('modelo que falhou no teste fica de fora', () => {
     const team = assembleTeam([
-      member('claude', 'claude-sonnet-5-5', true, { health: { model: 'claude-sonnet-5-5', ok: false, latencyMs: 100, error: 'chave recusada', checkedAt: 0 } }),
+      member('claude', 'claude-sonnet-5-5', true, { health: { model: 'claude-sonnet-5-5', ok: false, latencyMs: 100, error: 'chave recusada', fatal: true, checkedAt: 0 } }),
       member('gemini', 'gemini-3-flash', false),
     ]);
     expect(team.routing.smart).toBeNull();
-    expect(team.notes[0]).toMatch(/falhou/);
+    expect(team.notes[0]).toMatch(/ficou de fora/);
   });
 
   it('histórico de respostas refeitas rebaixa o modelo', () => {
@@ -91,7 +91,7 @@ describe('agente local no time', () => {
 
   it('vira o inteligente, nunca o rápido, mesmo detectado num piscar de olhos', () => {
     const team = assembleTeam([
-      local({ health: { model: 'sonnet', ok: true, latencyMs: 120, error: null, checkedAt: 0 } }),
+      local({ health: { model: 'sonnet', ok: true, latencyMs: 120, error: null, fatal: false, checkedAt: 0 } }),
       member('groq', 'llama-3.1-8b-instant', false),
     ]);
     expect(team.routing).toMatchObject({ smart: 'claude-code', fast: 'groq' });
@@ -106,5 +106,32 @@ describe('agente local no time', () => {
   it('não é rebaixado por um pago mais fraco', () => {
     const team = assembleTeam([local(), member('openai', 'gpt-5-mini', true)]);
     expect(team.routing.smart).toBe('claude-code');
+  });
+});
+
+describe('falha no teste rápido', () => {
+  const health = (ok: boolean, fatal: boolean, error: string | null) => ({
+    model: 'gemini-3.8-flash',
+    ok,
+    fatal,
+    latencyMs: 100,
+    error,
+    checkedAt: 0,
+  });
+
+  it('demora não desconecta uma IA que o usuário configurou', () => {
+    const team = assembleTeam([
+      member('gemini', 'gemini-3.8-flash', false, { health: health(false, false, 'O provedor demorou demais para responder.') }),
+    ]);
+    expect(team.routing.fast).toBe('gemini');
+    expect(team.notes.join(' ')).toMatch(/continua no time/);
+  });
+
+  it('chave ou modelo errados tiram a IA do time', () => {
+    const team = assembleTeam([
+      member('gemini', 'gemini-3.8-flash', false, { health: health(false, true, 'A chave de API foi recusada pelo provedor.') }),
+    ]);
+    expect(team.routing.fast).toBeNull();
+    expect(team.notes.join(' ')).toMatch(/ficou de fora/);
   });
 });

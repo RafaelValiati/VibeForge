@@ -376,7 +376,7 @@ describe('time automático', () => {
     expect(snap.providers.find((p: { id: string }) => p.id === 'gemini').health).toMatchObject({ ok: true });
     expect(snap.providers.find((p: { id: string }) => p.id === 'claude').health).toMatchObject({ ok: false });
     expect(snap.routing).toMatchObject({ fast: 'gemini', smart: null });
-    expect(snap.teamNotes.join(' ')).toMatch(/falhou no teste/);
+    expect(snap.teamNotes.join(' ')).toMatch(/ficou de fora: A chave de API foi recusada/);
   });
 
   it('registra o histórico de uso e as respostas refeitas', async () => {
@@ -529,5 +529,18 @@ describe('lista de modelos', () => {
   it('exige o token como todo o resto da API', async () => {
     const res = await app.inject({ method: 'POST', url: '/api/providers/gemini/models', headers: { host: HOST }, payload: {} });
     expect(res.statusCode).toBe(401);
+  });
+});
+
+describe('corpo vazio', () => {
+  it('aceita POST sem corpo nas rotas que não precisam de dados', async () => {
+    await connectGemini();
+    const res = await app.inject({
+      method: 'POST',
+      url: '/api/providers/gemini/check',
+      headers: { ...auth, 'content-type': 'application/json' },
+      payload: '',
+    });
+    expect(res.statusCode).toBe(200);
   });
 });

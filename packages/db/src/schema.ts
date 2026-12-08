@@ -114,6 +114,8 @@ export const providerHealth = sqliteTable(
     provider: text('provider').notNull(),
     model: text('model').notNull(),
     ok: integer('ok', { mode: 'boolean' }).notNull(),
+    /** Falha definitiva (chave ou modelo errados), que tira a IA do time. */
+    fatal: integer('fatal', { mode: 'boolean' }).notNull().default(false),
     latencyMs: integer('latency_ms').notNull(),
     error: text('error'),
     checkedAt: integer('checked_at', { mode: 'number' }).notNull(),

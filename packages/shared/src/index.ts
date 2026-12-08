@@ -127,6 +127,8 @@ export interface ModelHealth {
   ok: boolean;
   latencyMs: number;
   error: string | null;
+  /** Falha definitiva (chave ou modelo errados). Só ela tira a IA do time. */
+  fatal: boolean;
   checkedAt: number;
 }
 

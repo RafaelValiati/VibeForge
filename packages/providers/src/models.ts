@@ -113,6 +113,9 @@ export function describeProviderError(error: unknown): string {
   if (status === 529) return 'O provedor está sobrecarregado no momento. Tente de novo em instantes.';
   if (status === 400) return 'O provedor recusou o pedido. Confira o modelo escolhido nas configurações.';
   if (status >= 500) return 'O provedor está com problemas no momento. Tente de novo em instantes.';
+  if (/timeout|timed out|aborted due to timeout|etimedout/i.test(text)) {
+    return 'O provedor demorou demais para responder. Pode ser a conexão, ou um modelo mais lento.';
+  }
   if (/abort|interrompida/i.test(text)) return 'Resposta interrompida.';
   if (/fetch failed|network|enotfound|econnrefused|timeout/.test(text)) {
     return 'Não foi possível falar com o provedor. Verifique a sua conexão com a internet.';
@@ -120,30 +123,50 @@ export function describeProviderError(error: unknown): string {
   return 'Não foi possível obter resposta do provedor. Verifique a conexão e as configurações.';
 }
 
+/**
+ * Diz se a falha é definitiva (chave ou modelo errados) ou passageira (lentidão, provedor fora do ar).
+ * Só a definitiva deve tirar a IA do time: demora não é motivo para desconectar algo que funciona.
+ */
+export function isFatalProviderError(error: unknown): boolean {
+  const status = findStatus(error);
+  if (status === 401 || status === 403 || status === 404) return true;
+  const text = collectMessages(error).toLowerCase();
+  return /model|modelo/.test(text) && /not found|not exist|unsupported|invalid|unknown|no such/.test(text);
+}
+
 export interface ModelCheck {
   ok: boolean;
   latencyMs: number;
   error: string | null;
+  /** Verdadeiro quando a IA realmente não dá para usar, e não apenas demorou. */
+  fatal: boolean;
 }
 
 /**
  * Teste mínimo: confirma que a chave e o modelo respondem e mede o tempo.
  * Usa poucos tokens de propósito, para não gastar a cota do usuário.
  */
-export async function checkModel(model: LanguageModel, timeoutMs = 20_000): Promise<ModelCheck> {
+export async function checkModel(model: LanguageModel, timeoutMs = 60_000): Promise<ModelCheck> {
   const started = performance.now();
   try {
-    const result = await generateText({
+    // O orçamento precisa caber o raciocínio dos modelos que pensam antes de responder:
+    // com um teto apertado eles gastam tudo pensando e não sobra texto.
+    await generateText({
       model,
       prompt: 'Responda apenas com a palavra: ok',
-      maxOutputTokens: 16,
+      maxOutputTokens: 512,
       maxRetries: 0,
       abortSignal: AbortSignal.timeout(timeoutMs),
     });
-    const latencyMs = Math.round(performance.now() - started);
-    if (!result.text.trim()) return { ok: false, latencyMs, error: 'O modelo respondeu vazio.' };
-    return { ok: true, latencyMs, error: null };
+    // O que se quer saber aqui é se a chave e o modelo respondem. Resposta curta ou vazia
+    // não é problema: o provedor aceitou o pedido.
+    return { ok: true, latencyMs: Math.round(performance.now() - started), error: null, fatal: false };
   } catch (error) {
-    return { ok: false, latencyMs: Math.round(performance.now() - started), error: describeProviderError(error) };
+    return {
+      ok: false,
+      latencyMs: Math.round(performance.now() - started),
+      error: describeProviderError(error),
+      fatal: isFatalProviderError(error),
+    };
   }
 }

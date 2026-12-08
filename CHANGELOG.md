@@ -1,5 +1,15 @@
 # Registro de mudanças
 
+## 0.5.2 — O teste rápido não desconecta mais uma IA que funciona
+
+- **Correção principal:** uma demora no teste rápido tirava a IA do time inteiro. Agora só falha definitiva (chave ou modelo errados) desconecta; lentidão vira um aviso, e a IA continua sendo usada.
+- O teste rápido dava só 16 tokens de resposta, o que não cabe o raciocínio dos modelos que pensam antes de responder (como o Gemini 3.x). Subiu para 512, e o limite de tempo foi de 20 s para 60 s.
+- Uma resposta vazia deixou de contar como erro: o que o teste verifica é se a chave e o modelo respondem.
+- "Resposta interrompida" aparecia quando na verdade era demora. Agora as duas situações têm mensagens diferentes.
+- Na tela, a falha passageira é amarela e explica que a IA segue no time; vermelho só para o que realmente não dá para usar.
+- Um POST sem corpo deixou de devolver "Requisição inválida".
+- 124 testes automatizados.
+
 ## 0.5.1 — Escolher o modelo numa lista, em vez de adivinhar o nome
 
 - **Lista de modelos de cada IA.** O VibeForge pergunta ao próprio provedor quais modelos a sua chave pode usar e mostra tudo num menu. Acabou a necessidade de procurar o ID exato no site de cada um.
