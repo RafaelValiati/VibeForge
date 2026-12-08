@@ -76,3 +76,30 @@ describe('listModels', () => {
     expect(result.error).toMatch(/conexão|lista/i);
   });
 });
+
+describe('casos específicos de cada provedor', () => {
+  it('v0: sem endereço de listagem, usa os IDs documentados', async () => {
+    const result = await listModels('v0', 'v0-key', { fetcher: async () => fail(404) });
+    expect(result.error).toBeNull();
+    // Na ordem da documentação: o recomendado primeiro, o antigo por último.
+    expect(result.models.map((m) => m.id)).toEqual(['v0-1.5-md', 'v0-1.5-lg', 'v0-1.0-md']);
+  });
+
+  it('v0: chave recusada continua sendo erro, não lista falsa', async () => {
+    const result = await listModels('v0', 'errada', { fetcher: async () => fail(401) });
+    expect(result.models).toEqual([]);
+    expect(result.error).toMatch(/chave/i);
+  });
+
+  it('v0: quando a listagem existe, ela vence a lista de reserva', async () => {
+    const result = await listModels('v0', 'k', { fetcher: async () => ok({ data: [{ id: 'v0-2.0-md' }] }) });
+    expect(result.models.map((m) => m.id)).toEqual(['v0-2.0-md']);
+  });
+
+  it('OpenRouter: preço "-1" é roteador, não gratuito', async () => {
+    const result = await listModels('openrouter', 'or', {
+      fetcher: async () => ok({ data: [{ id: 'openrouter/auto', pricing: { prompt: '-1', completion: '-1' } }] }),
+    });
+    expect(result.models.find((m) => m.id === 'openrouter/auto')?.free).toBe(false);
+  });
+});

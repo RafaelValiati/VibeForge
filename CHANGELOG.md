@@ -3,10 +3,11 @@
 ## 0.5.1 — Escolher o modelo numa lista, em vez de adivinhar o nome
 
 - **Lista de modelos de cada IA.** O VibeForge pergunta ao próprio provedor quais modelos a sua chave pode usar e mostra tudo num menu. Acabou a necessidade de procurar o ID exato no site de cada um.
+- Funciona com Gemini, Groq, OpenRouter, Claude, OpenAI (GPT) e o agente local. No Vercel v0, que não publica um endereço de listagem, o app usa os IDs da documentação oficial.
 - Modelos que não servem para conversa (áudio, imagem, embeddings) ficam de fora, e os gratuitos aparecem primeiro.
 - Se o modelo salvo não existir na sua conta, o app avisa na hora: "não está na sua conta". Ainda dá para digitar à mão quando quiser.
 - **Correção:** o erro do provedor vinha embrulhado pelo SDK, então o app não enxergava o código HTTP e mostrava sempre a mesma mensagem genérica. Agora a cadeia do erro é percorrida e o aviso é específico: chave recusada, modelo não reconhecido, sem crédito, limite de uso ou falta de internet.
-- 114 testes automatizados.
+- 118 testes automatizados.
 
 ## 0.5.0 — Agente local: o Claude Code da sua máquina
 

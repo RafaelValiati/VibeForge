@@ -8,6 +8,13 @@ const NOT_FOR_CHAT =
 
 const chatOnly = (id: string) => !NOT_FOR_CHAT.test(id);
 
+/** IDs publicados na documentação do v0, usados quando não dá para listar pela API. */
+const V0_MODELS: ModelOption[] = [
+  { id: 'v0-1.5-md', label: 'v0 1.5 md — tarefas do dia a dia e geração de interface' },
+  { id: 'v0-1.5-lg', label: 'v0 1.5 lg — raciocínio mais pesado' },
+  { id: 'v0-1.0-md', label: 'v0 1.0 md — versão antiga' },
+];
+
 /** Ordena: gratuitos primeiro, depois por nome, para o usuário achar rápido. */
 function sortModels(models: ModelOption[]): ModelOption[] {
   return models.sort((a, b) => Number(Boolean(b.free)) - Number(Boolean(a.free)) || a.id.localeCompare(b.id));
@@ -88,8 +95,19 @@ export async function listModels(
       case 'openai':
         return { models: sortModels(parseOpenAiList(await getJson('https://api.openai.com/v1/models', { headers: bearer, signal }, fetcher))), error: null };
 
-      case 'v0':
-        return { models: sortModels(parseOpenAiList(await getJson('https://api.v0.dev/v1/models', { headers: bearer, signal }, fetcher))), error: null };
+      case 'v0': {
+        // A documentação do v0 não descreve um endereço de listagem, só os IDs. Tenta listar e,
+        // se não existir, usa os IDs documentados em vez de deixar o usuário sem opção.
+        try {
+          const models = parseOpenAiList(await getJson('https://api.v0.dev/v1/models', { headers: bearer, signal }, fetcher));
+          if (models.length > 0) return { models: sortModels(models), error: null };
+        } catch (error) {
+          const status = Number((error as { statusCode?: unknown })?.statusCode ?? 0);
+          // Chave inválida é problema de verdade; endereço inexistente não é.
+          if (status === 401 || status === 403) throw error;
+        }
+        return { models: V0_MODELS.map((m) => ({ ...m })), error: null };
+      }
 
       case 'openrouter': {
         const models = parseOpenAiList(await getJson('https://openrouter.ai/api/v1/models', { headers: bearer, signal }, fetcher));
