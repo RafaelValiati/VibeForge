@@ -110,9 +110,15 @@ export interface AssembledTeam {
 export function assembleTeam(members: TeamMember[]): AssembledTeam {
   const notes: string[] = [];
   const healthy = members.filter((m) => {
-    const failed = m.health && m.health.model === m.model && !m.health.ok;
-    if (failed) notes.push(`${m.label} ficou de fora porque falhou no teste rápido (${m.health!.error ?? 'sem detalhe'}).`);
-    return !failed;
+    const health = m.health?.model === m.model ? m.health : null;
+    if (!health || health.ok) return true;
+    if (health.fatal) {
+      notes.push(`${m.label} ficou de fora: ${health.error ?? 'o teste rápido falhou'}`);
+      return false;
+    }
+    // Demora ou instabilidade não desconectam uma IA que o usuário configurou: ela segue no time.
+    notes.push(`${m.label} não respondeu ao teste rápido (${health.error ?? 'sem detalhe'}), mas continua no time.`);
+    return true;
   });
 
   const specialist = healthy

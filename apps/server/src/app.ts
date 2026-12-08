@@ -99,6 +99,16 @@ export async function buildApp(options: AppOptions): Promise<FastifyInstance> {
   const describeAnyError = (error: unknown) => describeLocalAgentError(error) ?? describeProviderError(error);
   const hosts = allowedHosts(options.port);
   const app = Fastify({ logger: options.logger ?? false, bodyLimit: 256 * 1024 });
+  // Um POST sem corpo é legítimo nestas rotas; sem isto o parser devolve 400.
+  app.addContentTypeParser('application/json', { parseAs: 'string' }, (_request, body, done) => {
+    const text = String(body).trim();
+    if (!text) return done(null, {});
+    try {
+      done(null, JSON.parse(text));
+    } catch {
+      done(Object.assign(new Error('JSON inválido.'), { statusCode: 400 }), undefined);
+    }
+  });
   const cooldowns = new CooldownTracker();
 
   app.addHook('onRequest', async (request, reply) => {
@@ -273,6 +283,8 @@ export async function buildApp(options: AppOptions): Promise<FastifyInstance> {
           ok: status.installed,
           latencyMs: Date.now() - started,
           error: status.problem,
+          // Programa ausente é definitivo: sem ele não há como rodar nada.
+          fatal: !status.installed,
           checkedAt: Date.now(),
         });
       }

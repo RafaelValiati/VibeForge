@@ -204,8 +204,17 @@ function LocalAgentForm({ provider, onSaved }: { provider: ProviderStatus; onSav
 }
 
 function HealthDot({ provider }: { provider: ProviderStatus }) {
-  if (provider.health && !provider.health.ok) {
-    return <span className="h-2 w-2 shrink-0 rounded-full bg-red-400" aria-label="falhou no teste" title={provider.health.error ?? ''} />;
+  const health = provider.health;
+  if (health && !health.ok) {
+    // Vermelho só para o que realmente não dá para usar; amarelo para lentidão.
+    const fatal = health.fatal;
+    return (
+      <span
+        className={`h-2 w-2 shrink-0 rounded-full ${fatal ? 'bg-red-400' : 'bg-amber-400'}`}
+        aria-label={fatal ? 'não dá para usar' : 'não respondeu ao teste'}
+        title={health.error ?? ''}
+      />
+    );
   }
   return <Check size={15} className="shrink-0 text-emerald-400" aria-label="conectado" />;
 }
@@ -346,8 +355,10 @@ function ProviderInsights({ provider, onSaved }: { provider: ProviderStatus; onS
             <span className="inline-flex items-center gap-1.5 text-emerald-300">
               <Activity size={14} /> Respondeu em {(health.latencyMs / 1000).toFixed(1)} s
             </span>
+          ) : health.fatal ? (
+            <span className="text-red-300">{health.error}</span>
           ) : (
-            <span className="text-red-300">Falhou no teste: {health.error}</span>
+            <span className="text-amber-300">{health.error} Mesmo assim ela continua no time.</span>
           )
         ) : (
           <span className="text-ink-400">Ainda não testado</span>
@@ -404,9 +415,14 @@ function ProviderForm({ provider, onSaved }: { provider: ProviderStatus; onSaved
         onSaved(checked);
         const health = checked.providers.find((p) => p.id === provider.id)?.health;
         setStatus(
-          health?.ok
-            ? { kind: 'ok', text: `${provider.label} conectado e respondendo.` }
-            : { kind: 'error', text: `${provider.label} foi salvo, mas falhou no teste: ${health?.error ?? 'sem detalhe'}` },
+          health?.ok || (health && !health.fatal)
+            ? {
+                kind: 'ok',
+                text: health?.ok
+                  ? `${provider.label} conectado e respondendo.`
+                  : `${provider.label} conectado. O teste rápido não respondeu a tempo, mas ela segue no time.`,
+              }
+            : { kind: 'error', text: `${provider.label} foi salvo, mas não dá para usar: ${health?.error ?? 'sem detalhe'}` },
         );
       } else {
         setStatus({ kind: 'ok', text: `${provider.label} desativado.` });

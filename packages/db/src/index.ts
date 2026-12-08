@@ -261,7 +261,7 @@ export class Store {
     return new Map(
       rows.map((r) => [
         r.provider as ProviderId,
-        { model: r.model, ok: r.ok, latencyMs: r.latencyMs, error: r.error, checkedAt: r.checkedAt },
+        { model: r.model, ok: r.ok, latencyMs: r.latencyMs, error: r.error, fatal: r.fatal, checkedAt: r.checkedAt },
       ]),
     );
   }

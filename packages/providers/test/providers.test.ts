@@ -100,7 +100,7 @@ describe('checkModel', () => {
     const result = await checkModel(model);
     expect(result.ok).toBe(true);
     expect(result.latencyMs).toBeGreaterThanOrEqual(0);
-    expect(model.doGenerateCalls[0]?.maxOutputTokens).toBe(16);
+    expect(model.doGenerateCalls[0]?.maxOutputTokens).toBe(512);
   });
 
   it('traduz a falha sem lançar erro', async () => {
@@ -142,5 +142,56 @@ describe('describeProviderError com erro embrulhado', () => {
 
   it('reconhece falta de internet', () => {
     expect(describeProviderError(new TypeError('fetch failed'))).toMatch(/conexão/);
+  });
+});
+
+describe('checkModel com modelo que pensa antes de responder', () => {
+  const model = (overrides: Record<string, unknown>) => new MockLanguageModelV4(overrides);
+  const usage = {
+    inputTokens: { total: 1, noCache: 1, cacheRead: undefined, cacheWrite: undefined },
+    outputTokens: { total: 1, text: 1, reasoning: undefined },
+  };
+
+  it('dá orçamento suficiente para o raciocínio', async () => {
+    const m = model({
+      doGenerate: async () => ({
+        content: [{ type: 'text', text: 'ok' }],
+        finishReason: { unified: 'stop', raw: undefined },
+        usage,
+        warnings: [],
+      }),
+    });
+    await checkModel(m);
+    expect(m.doGenerateCalls[0]?.maxOutputTokens).toBeGreaterThanOrEqual(256);
+  });
+
+  it('resposta vazia conta como sucesso: a chave e o modelo responderam', async () => {
+    const m = model({
+      doGenerate: async () => ({
+        content: [],
+        finishReason: { unified: 'length', raw: undefined },
+        usage,
+        warnings: [],
+      }),
+    });
+    expect(await checkModel(m)).toMatchObject({ ok: true, fatal: false });
+  });
+
+  it('separa demora de chave errada', async () => {
+    const slow = model({
+      doGenerate: async () => {
+        throw Object.assign(new Error('The operation was aborted due to timeout'), { name: 'TimeoutError' });
+      },
+    });
+    const slowResult = await checkModel(slow);
+    expect(slowResult).toMatchObject({ ok: false, fatal: false });
+    expect(slowResult.error).toMatch(/demorou demais/);
+
+    const badKey = model({
+      doGenerate: async () => {
+        throw Object.assign(new Error('Unauthorized'), { statusCode: 401 });
+      },
+    });
+    expect(await checkModel(badKey)).toMatchObject({ ok: false, fatal: true });
   });
 });
