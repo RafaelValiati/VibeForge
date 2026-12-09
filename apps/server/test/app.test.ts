@@ -1553,6 +1553,42 @@ describe('mapa do projeto', () => {
     expect(existsSync(join(repo, '.vibeforge'))).toBe(false);
   });
 
+  it('se uma IA grátis falha, a outra escreve o mapa', async () => {
+    await setup();
+    const json = JSON.stringify({ pastas: [{ pasta: 'src/pagamentos/', descricao: 'Cobrança por cartão e Pix.' }] });
+    models.gemini = new MockLanguageModelV4({
+      doStream: async () => {
+        throw new Error('429 cota do dia esgotada');
+      },
+    });
+    models.groq = responder(() => json);
+
+    const res = await app.inject({ method: 'POST', url: '/api/memory/map', headers: auth, payload: {} });
+    expect(res.statusCode).toBe(200);
+    expect(res.json().message).toMatch(/pasta descrita/);
+    // O motivo da falha aparece, em vez de sumir.
+    expect(res.json().message).toMatch(/cota do dia/);
+    expect(git('show', `${res.json().branch}:.vibeforge/memoria.md`)).toContain('- src/pagamentos/: Cobrança por cartão e Pix.');
+  });
+
+  it('nenhuma IA grátis responde: diz o motivo, não só que não deu', async () => {
+    await setup();
+    const quebrado = new MockLanguageModelV4({
+      doStream: async () => {
+        throw new Error('sem internet');
+      },
+    });
+    models.gemini = quebrado;
+    models.groq = quebrado;
+
+    const res = await app.inject({ method: 'POST', url: '/api/memory/map', headers: auth, payload: {} });
+    expect(res.statusCode).toBe(200);
+    expect(res.json().message).toMatch(/Nenhuma pasta foi descrita/);
+    expect(res.json().message).toMatch(/sem internet/);
+    // Sem frase nenhuma, não nasce branch para o usuário mesclar à toa.
+    expect(res.json().branch).toBeNull();
+  });
+
   it('sem IA grátis conectada, explica quem escreve o mapa', async () => {
     localAgent.stream = async function* () {
       yield 'ok';
