@@ -179,3 +179,14 @@ describe('as duas assinaturas', () => {
     expect(team.routing).toMatchObject({ smart: 'claude-code', fast: 'groq' });
   });
 });
+
+describe('o que já está pago vem antes', () => {
+  it('a assinatura orquestra no lugar de uma API cobrada por requisição de mesma força', () => {
+    const team = assembleTeam([
+      member('openai', 'gpt-5', true),
+      { ...member('claude-code', 'sonnet', false), localAgent: true },
+      member('groq', 'llama-3.1-8b-instant', false),
+    ]);
+    expect(team.routing.smart).toBe('claude-code');
+  });
+});

@@ -6,6 +6,7 @@ import type { ChatMessage, RoutingMode } from '@vibeforge/shared';
 import type { StreamingState } from '../App';
 import { Logo, Wordmark } from './Logo';
 import { MalhoAtAnvil, MalhoHead } from './Malho';
+import { TeamPieces } from './TeamPieces';
 import { TierBadge } from './TierBadge';
 
 interface Props {
@@ -120,6 +121,7 @@ export function ChatView(props: Props) {
                         <TierBadge tier={streaming.route.tier} provider={streaming.route.provider} reason={streaming.route.reason} live />
                       </div>
                     )}
+                    <TeamPieces pieces={streaming.pieces} />
                     {streaming.notices.map((n, i) => (
                       <p key={i} className="mb-2 flex items-start gap-1.5 text-xs text-ink-400">
                         <Info size={13} className="mt-px shrink-0" />

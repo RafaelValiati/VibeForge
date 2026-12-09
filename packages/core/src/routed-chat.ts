@@ -1,3 +1,4 @@
+import { DIVIDE_MARKER } from './orchestrate.js';
 import type { ProviderId, RoutingSettings, Tier } from '@vibeforge/shared';
 import type { RouteDecision } from './router.js';
 
@@ -147,6 +148,8 @@ export interface RoutedResult {
   text: string;
   candidate: Candidate;
   reason: string;
+  /** Presente quando o orquestrador decidiu dividir: o plano cru, ainda por validar. */
+  division?: string;
 }
 
 export interface StreamRequest {
@@ -172,6 +175,8 @@ export interface RunRoutedChatOptions {
   retries?: number;
   /** Espera entre as tentativas, em ms. Zero nos testes. */
   waitMs?: (attempt: number) => number;
+  /** Instruções de divisão de trabalho, oferecidas só ao nível inteligente. Sem elas, ninguém divide. */
+  division?: string;
 }
 
 function statusOf(error: unknown): number {
@@ -219,12 +224,21 @@ export async function* runRoutedChat(options: RunRoutedChatOptions): AsyncGenera
     yield { type: 'route', candidate, reason };
 
     const useTriage = triage && candidate.tier === 'fast';
+    const useDivision = Boolean(options.division) && candidate.tier === 'smart';
     const base = candidate.tier === 'fast' ? (options.fastSystemPrompt ?? options.systemPrompt) : options.systemPrompt;
-    const system = useTriage ? `${base}\n\n${TRIAGE_INSTRUCTIONS}` : base;
+    let system = base;
+    if (useTriage) system += `\n\n${TRIAGE_INSTRUCTIONS}`;
+    if (useDivision) system += `\n\n${options.division}`;
+    // Marcadores que esta tentativa pode emitir; o começo da resposta fica guardado até dar para saber.
+    const markers = [useTriage ? ESCALATION_MARKER : null, useDivision ? DIVIDE_MARKER : null].filter(
+      (m): m is string => m !== null,
+    );
+    const mightBecome = (head: string) => markers.some((m) => head.length < m.length && m.startsWith(head));
     let buffer = '';
     let text = '';
-    let flushed = !useTriage;
+    let flushed = markers.length === 0;
     let escalate = false;
+    let dividing = false;
 
     try {
       for await (const chunk of options.stream(candidate, { system, signal: attempt.signal })) {
@@ -233,16 +247,22 @@ export async function* runRoutedChat(options: RunRoutedChatOptions): AsyncGenera
           continue;
         }
         const delta = chunk.text;
+        if (dividing) {
+          buffer += delta; // o plano inteiro, que não vai para a tela
+          continue;
+        }
         if (!flushed) {
           buffer += delta;
           const head = buffer.trimStart();
-          if (head.startsWith(ESCALATION_MARKER) || (head.length > 0 && ESCALATION_MARKER.startsWith(head) && head.length < ESCALATION_MARKER.length)) {
-            if (head.startsWith(ESCALATION_MARKER)) {
-              escalate = true;
-              break;
-            }
-            continue; // ainda pode virar o marcador: espera mais um pedaço
+          if (useTriage && head.startsWith(ESCALATION_MARKER)) {
+            escalate = true;
+            break;
           }
+          if (useDivision && head.startsWith(DIVIDE_MARKER)) {
+            dividing = true;
+            continue;
+          }
+          if (head.length === 0 || mightBecome(head)) continue; // ainda pode virar um marcador
           flushed = true;
           text += buffer;
           yield { type: 'delta', text: buffer };
@@ -251,9 +271,11 @@ export async function* runRoutedChat(options: RunRoutedChatOptions): AsyncGenera
         text += delta;
         yield { type: 'delta', text: delta };
       }
-      if (!escalate && !flushed) {
+      if (!escalate && !dividing && !flushed) {
         // A resposta inteira coube no buffer.
-        if (buffer.trimStart().startsWith(ESCALATION_MARKER)) escalate = true;
+        const head = buffer.trimStart();
+        if (useTriage && head.startsWith(ESCALATION_MARKER)) escalate = true;
+        else if (useDivision && head.startsWith(DIVIDE_MARKER)) dividing = true;
         else if (buffer) {
           text += buffer;
           yield { type: 'delta', text: buffer };
@@ -300,6 +322,10 @@ export async function* runRoutedChat(options: RunRoutedChatOptions): AsyncGenera
       queue = cooldowns.order(plan.smart);
       i = -1;
       continue;
+    }
+    if (dividing) {
+      const division = buffer.trimStart().slice(DIVIDE_MARKER.length);
+      return { text: '', candidate, reason, division };
     }
     if (!text.trim()) {
       lastError = new Error('Resposta vazia.');

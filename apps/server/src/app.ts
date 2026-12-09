@@ -14,7 +14,19 @@ import {
   isSmallTalk,
   profileFor,
   runRoutedChat,
+  runTasks,
+  chooseModel,
+  divisionInstructions,
+  parseDivision,
+  reviewRequest,
+  WORKER_SYSTEM_PROMPT,
+  type Candidate,
+  type DivisionPiece,
+  type PieceResult,
+  type RoutedEvent,
+  type RoutedResult,
   type RoutingPlan,
+  type StreamRequest,
 } from '@vibeforge/core';
 import type { LanguageModel } from 'ai';
 import { LOCAL_ACTOR, type Store } from '@vibeforge/db';
@@ -50,6 +62,8 @@ import {
   type ChatStreamEvent,
   type LocalAgentStatus,
   type ModelCatalog,
+  type PieceWeight,
+  type TeamPiece,
   type ProviderId,
   type ProviderStatus,
   type RoutingMode,
@@ -118,6 +132,22 @@ export async function buildApp(options: AppOptions): Promise<FastifyInstance> {
   // Cada assinatura roda uma execução por vez, como alguém usando no terminal.
   // As filas são separadas: o Claude e o GPT podem trabalhar ao mesmo tempo.
   const localQueues = new Map<LocalProviderId, Promise<unknown>>();
+
+  /** Roda um programa de assinatura respeitando a fila dele: uma execução por vez em cada um. */
+  async function* fromLocal(
+    provider: LocalProviderId,
+    request: { model: string; system: string; history: Array<{ role: 'user' | 'assistant'; content: string }>; signal: AbortSignal },
+  ): AsyncGenerator<string> {
+    const turn = (localQueues.get(provider) ?? Promise.resolve()).catch(() => undefined);
+    let release = () => {};
+    localQueues.set(provider, new Promise<void>((resolve) => (release = resolve)));
+    await turn;
+    try {
+      yield* localAgents[provider].stream(request);
+    } finally {
+      release();
+    }
+  }
   const describeAnyError = (error: unknown) => describeLocalAgentError(error) ?? describeProviderError(error);
   const hosts = allowedHosts(options.port);
   const app = Fastify({ logger: options.logger ?? false, bodyLimit: 256 * 1024 });
@@ -402,55 +432,40 @@ export async function buildApp(options: AppOptions): Promise<FastifyInstance> {
     // No nível rápido, alterna entre as gratuitas: assim nenhuma delas fica parada nem estoura o teto sozinha.
     const plan = decision.tier === 'fast' ? { ...args.plan, fast: rotation.spread(args.plan.fast) } : args.plan;
     const allTurns = args.history.map((m) => ({ role: m.role, content: m.content }));
+    // O que o modelo lê. Na revisão da equipe, a última pergunta vira o pedido de revisão.
+    let turns = allTurns;
+
+    const stream = async function* (candidate: Candidate, req: StreamRequest) {
+      if (isLocalProvider(candidate.provider)) {
+        for await (const text of fromLocal(candidate.provider, {
+          model: candidate.model,
+          system: req.system,
+          history: turns.slice(-HISTORY_LIMIT),
+          signal: req.signal,
+        })) {
+          yield { type: 'text' as const, text };
+        }
+        return;
+      }
+      const apiKey = await secrets.get(candidate.provider);
+      if (!apiKey) throw Object.assign(new Error('sem chave'), { statusCode: 401 });
+      const model = makeModel({ provider: candidate.provider, model: candidate.model, apiKey });
+      const fast = candidate.tier === 'fast';
+      yield* streamChat({
+        model,
+        system: req.system,
+        // Menos histórico no nível rápido: menos texto para o modelo ler é resposta mais cedo.
+        history: turns.slice(fast ? -FAST_HISTORY_LIMIT : -HISTORY_LIMIT),
+        abortSignal: req.signal,
+        providerOptions: fast ? noThinkingOptions(candidate.provider, candidate.model) : undefined,
+      });
+    };
 
     let routeStarted = 0;
     let firstTokenMs: number | null = null;
-    try {
-      const run = runRoutedChat({
-        decision,
-        plan,
-        systemPrompt: SYSTEM_PROMPT,
-        fastSystemPrompt: FAST_SYSTEM_PROMPT,
-        signal: abort.signal,
-        cooldowns,
-        describeError: describeAnyError,
-        waitMs: options.retryWaitMs,
-        stream: async function* (candidate, req) {
-          if (isLocalProvider(candidate.provider)) {
-            const provider = candidate.provider;
-            // Espera a vez na fila desta assinatura (cada assinatura tem a sua).
-            const turn = (localQueues.get(provider) ?? Promise.resolve()).catch(() => undefined);
-            let release = () => {};
-            localQueues.set(provider, new Promise<void>((resolve) => (release = resolve)));
-            await turn;
-            try {
-              for await (const text of localAgents[provider].stream({
-                model: candidate.model,
-                system: req.system,
-                history: allTurns.slice(-HISTORY_LIMIT),
-                signal: req.signal,
-              })) {
-                yield { type: 'text' as const, text };
-              }
-            } finally {
-              release();
-            }
-            return;
-          }
-          const apiKey = await secrets.get(candidate.provider);
-          if (!apiKey) throw Object.assign(new Error('sem chave'), { statusCode: 401 });
-          const model = makeModel({ provider: candidate.provider, model: candidate.model, apiKey });
-          const fast = candidate.tier === 'fast';
-          yield* streamChat({
-            model,
-            system: req.system,
-            // Menos histórico no nível rápido: menos texto para o modelo ler é resposta mais cedo.
-            history: allTurns.slice(fast ? -FAST_HISTORY_LIMIT : -HISTORY_LIMIT),
-            abortSignal: req.signal,
-            providerOptions: fast ? noThinkingOptions(candidate.provider, candidate.model) : undefined,
-          });
-        },
-      });
+
+    /** Passa os eventos do roteador para a tela e devolve o resultado. */
+    const drive = async (run: AsyncGenerator<RoutedEvent, RoutedResult>): Promise<RoutedResult> => {
       let step = await run.next();
       while (!step.done) {
         const event = step.value;
@@ -467,7 +482,55 @@ export async function buildApp(options: AppOptions): Promise<FastifyInstance> {
         }
         step = await run.next();
       }
-      const { text, candidate, reason } = step.value;
+      return step.value;
+    };
+
+    const base = {
+      plan,
+      systemPrompt: SYSTEM_PROMPT,
+      fastSystemPrompt: FAST_SYSTEM_PROMPT,
+      signal: abort.signal,
+      cooldowns,
+      describeError: describeAnyError,
+      waitMs: options.retryWaitMs,
+      stream,
+    };
+
+    try {
+      // A divisão só é oferecida ao inteligente, e só quando há alguém para executar.
+      const team = decision.tier === 'smart' ? await workersFor(plan) : [];
+      const division = team.length > 0 ? divisionInstructions(team.map((w) => w.label)) : undefined;
+      let result = await drive(runRoutedChat({ ...base, decision, division }));
+      let routeReason = result.reason;
+
+      if (result.division !== undefined) {
+        const pieces = parseDivision(result.division);
+        if (!pieces) {
+          send({
+            type: 'notice',
+            message: 'O orquestrador tentou dividir o trabalho, mas o plano veio incompleto. Ele mesmo vai responder.',
+          });
+          result = await drive(runRoutedChat({ ...base, decision }));
+          routeReason = result.reason;
+        } else {
+          const results = await runTeam(pieces, team, send, abort.signal);
+          const finished = results.filter((r) => r.output).length;
+          turns = [...allTurns.slice(0, -1), { role: 'user', content: reviewRequest(args.question, results) }];
+          result = await drive(
+            runRoutedChat({
+              ...base,
+              decision: {
+                tier: 'smart',
+                reason: `revisando o trabalho da equipe (${finished} de ${pieces.length} pedaços prontos)`,
+                triage: false,
+              },
+            }),
+          );
+          routeReason = `a equipe dividiu em ${pieces.length} pedaços; o orquestrador revisou`;
+        }
+      }
+
+      const { text, candidate } = result;
       await store.recordUsage(LOCAL_ACTOR, {
         provider: candidate.provider,
         model: candidate.model,
@@ -484,7 +547,7 @@ export async function buildApp(options: AppOptions): Promise<FastifyInstance> {
         provider: candidate.provider,
         model: candidate.model,
         tier: candidate.tier,
-        routeReason: reason,
+        routeReason,
       });
       send({ type: 'done', message });
     } catch (error) {
@@ -493,6 +556,133 @@ export async function buildApp(options: AppOptions): Promise<FastifyInstance> {
     } finally {
       reply.raw.end();
     }
+  }
+
+  interface Worker {
+    provider: ProviderId;
+    label: string;
+    /** O principal primeiro: o orquestrador escolhe entre eles pelo peso de cada pedaço. */
+    models: string[];
+    local: boolean;
+  }
+
+  /**
+   * Quem pode executar pedaços: as IAs gratuitas e as assinaturas, menos o próprio orquestrador.
+   * Nada que cobre por requisição entra aqui, nem o especialista em interface.
+   */
+  async function workersFor(plan: RoutingPlan): Promise<Worker[]> {
+    const orchestrator = plan.smart[0]?.provider;
+    if (!orchestrator) return [];
+    const workers = (await providerStatuses())
+      .filter(
+        (p) =>
+          p.ready &&
+          p.model &&
+          !p.paid &&
+          p.id !== orchestrator &&
+          !p.profile?.skills.includes('frontend') &&
+          !(p.health && !p.health.ok && p.health.fatal),
+      )
+      .map((p) => ({ provider: p.id, label: p.label, models: p.models, local: p.kind === 'local' }));
+    // A assinatura vem primeiro: é a executora mais forte que o usuário já paga, e pega o pedaço mais pesado.
+    return [...workers.filter((w) => w.local), ...workers.filter((w) => !w.local)];
+  }
+
+  /** Um executor faz um pedaço, no modelo escolhido pelo peso. */
+  async function runWorker(provider: ProviderId, model: string, piece: DivisionPiece, signal: AbortSignal): Promise<string> {
+    const history = [{ role: 'user' as const, content: piece.prompt }];
+    let text = '';
+    if (isLocalProvider(provider)) {
+      for await (const chunk of fromLocal(provider, { model, system: WORKER_SYSTEM_PROMPT, history, signal })) text += chunk;
+    } else {
+      const apiKey = await secrets.get(provider);
+      if (!apiKey) throw Object.assign(new Error('sem chave'), { statusCode: 401 });
+      for await (const chunk of streamChat({
+        model: makeModel({ provider, model, apiKey }),
+        system: WORKER_SYSTEM_PROMPT,
+        history,
+        abortSignal: signal,
+        // Pedaço leve não precisa de raciocínio: sai mais rápido.
+        providerOptions: piece.weight === 'leve' ? noThinkingOptions(provider, model) : undefined,
+      })) {
+        if (chunk.type === 'text') text += chunk.text;
+      }
+    }
+    if (!text.trim()) throw new Error('Resposta vazia.');
+    return text.trim();
+  }
+
+  const WEIGHT_ORDER: Record<PieceWeight, number> = { forte: 0, media: 1, leve: 2 };
+
+  /** A equipe trabalha nos pedaços ao mesmo tempo, e a tela acompanha cada um. */
+  async function runTeam(
+    pieces: DivisionPiece[],
+    workers: Worker[],
+    send: (event: ChatStreamEvent) => void,
+    signal: AbortSignal,
+  ): Promise<PieceResult[]> {
+    const routing = await store.getRouting(LOCAL_ACTOR);
+    const byProvider = new Map(workers.map((w) => [w.provider, w]));
+    const byId = new Map(pieces.map((p) => [p.id, p]));
+    const modelFor = (provider: ProviderId, weight: PieceWeight) =>
+      chooseModel({ provider, models: byProvider.get(provider)?.models ?? [] }, weight).model;
+
+    const state = new Map<string, TeamPiece>(
+      pieces.map((p) => [p.id, { id: p.id, title: p.title, weight: p.weight, status: 'waiting', label: null, model: null, error: null }]),
+    );
+    send({ type: 'team', pieces: [...state.values()] });
+    const update = (id: string, patch: Partial<TeamPiece>) => {
+      const next = { ...state.get(id)!, ...patch };
+      state.set(id, next);
+      send({ type: 'piece', piece: next });
+    };
+
+    const results = new Map<string, PieceResult>();
+    // Os pedaços mais pesados saem primeiro, e a primeira vaga é da executora mais forte.
+    const tasks = [...pieces]
+      .sort((a, b) => WEIGHT_ORDER[a.weight] - WEIGHT_ORDER[b.weight])
+      .map((p) => ({ id: p.id, title: p.title, prompt: p.prompt }));
+
+    for await (const event of runTasks({
+      tasks,
+      executors: workers.map((w) => ({ provider: w.provider, model: w.models[0]!, label: w.label })),
+      workers: routing.workers,
+      signal,
+      describeError: describeAnyError,
+      run: async (task, executor, taskSignal) => {
+        const piece = byId.get(task.id)!;
+        const model = modelFor(executor.provider, piece.weight);
+        try {
+          const output = await runWorker(executor.provider, model, piece, taskSignal);
+          await store.recordUsage(LOCAL_ACTOR, { provider: executor.provider, model, tier: 'fast', outcome: 'answered' });
+          return output;
+        } catch (error) {
+          await store.recordUsage(LOCAL_ACTOR, { provider: executor.provider, model, tier: 'fast', outcome: 'failed' });
+          throw error;
+        }
+      },
+    })) {
+      const piece = byId.get(event.taskId)!;
+      if (event.type === 'task-start') {
+        update(piece.id, {
+          status: 'running',
+          label: event.executor.label,
+          model: modelFor(event.executor.provider, piece.weight),
+          error: null,
+        });
+      } else if (event.type === 'task-retry') {
+        update(piece.id, { status: 'retry', error: event.error });
+      } else if (event.type === 'task-done') {
+        update(piece.id, { status: 'done', error: null });
+        results.set(piece.id, { piece, label: event.executor.label, output: event.output, error: null });
+      } else {
+        update(piece.id, { status: 'failed', error: event.error });
+        results.set(piece.id, { piece, label: null, output: null, error: event.error });
+      }
+    }
+    if (signal.aborted) throw new Error('Resposta interrompida.');
+    // Pedaço que nem começou entra como falha: a revisão precisa saber para fazer ela mesma.
+    return pieces.map((p) => results.get(p.id) ?? { piece: p, label: null, output: null, error: 'não foi executado' });
   }
 
   /** Envia uma mensagem e transmite a resposta. */
