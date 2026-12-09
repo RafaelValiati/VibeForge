@@ -31,6 +31,7 @@ Abra http://127.0.0.1:4317, clique em **Conectar uma IA** e cole a chave. O Vibe
 pnpm dev          # servidor com recarga + interface Vite em http://127.0.0.1:5173
 pnpm test         # testes (Vitest)
 pnpm typecheck    # checagem de tipos de todos os pacotes
+pnpm verificar    # tipos + testes, numa linha só (bom como comando de verificação)
 pnpm db:generate  # gera migração depois de mudar packages/db/src/schema.ts
 ```
 
