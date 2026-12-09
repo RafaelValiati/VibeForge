@@ -92,7 +92,7 @@ describe('streamLocalAgent', () => {
     try {
       await run(binary);
     } catch (error) {
-      expect(describeLocalAgentError(error)).toMatch(/claude login/);
+      expect(describeLocalAgentError(error)).toMatch(/rode: claude, entre com a sua conta/);
     }
   });
 

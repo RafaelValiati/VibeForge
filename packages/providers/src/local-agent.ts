@@ -14,7 +14,7 @@ import type { LocalAgentStatus } from '@vibeforge/shared';
  *   o ambiente é repassado intacto, então ele decide sozinho entre login da assinatura
  *   e ANTHROPIC_API_KEY, exatamente como faria no terminal.
  * - O VibeForge **nunca** lê, guarda nem repassa credenciais ou tokens de sessão.
- *   Quem faz login é o usuário, pelo próprio programa (`claude login`).
+ *   Quem faz login é o usuário, pelo próprio programa (`claude`, e `/login` dentro dele).
  * - O uso é cobrado direto na conta em que o usuário fez login.
  */
 
@@ -179,7 +179,7 @@ function statusFor(raw: string): number | undefined {
 function friendlyFor(raw: string): string {
   const text = raw.toLowerCase();
   if (/authentication|not signed in|unauthorized|please run .*login|invalid api key/.test(text)) {
-    return 'O Claude Code não está logado. Abra o terminal, rode: claude login, e tente de novo.';
+    return 'O Claude Code não está logado. Abra o terminal, rode: claude, entre com a sua conta do Claude e tente de novo.';
   }
   if (/usage limit|rate limit|quota|too many requests/.test(text)) {
     return 'A sua assinatura do Claude atingiu o limite de uso por enquanto. Tente mais tarde ou use outra IA.';

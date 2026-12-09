@@ -101,8 +101,8 @@ const LOCAL_COPY: Record<
     intro:
       'Usa o Claude Code instalado neste computador, com o login que você já fez nele. Não precisa de chave de API: o uso entra na assinatura em que você entrou no programa, e o VibeForge nunca vê a sua senha nem o seu login.',
     site: 'site da Anthropic',
-    login: 'claude login',
-    loginHint: 'e entre com a sua conta.',
+    login: 'claude',
+    loginHint: 'e escolha entrar com a sua assinatura do Claude (Pro ou Max). Não use chave de API: ela cobra por requisição. Para trocar de conta depois, digite /login dentro dele.',
     defaultModel: 'sonnet',
   },
   codex: {

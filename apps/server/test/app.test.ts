@@ -486,7 +486,7 @@ describe('agente local (Claude Code no computador)', () => {
     await connectGemini();
     await connectLocal();
     localAgent.stream = async function* () {
-      throw Object.assign(new Error('Authentication error'), { friendly: 'O Claude Code não está logado. Abra o terminal, rode: claude login, e tente de novo.' });
+      throw Object.assign(new Error('Authentication error'), { friendly: 'O Claude Code não está logado. Abra o terminal, rode: claude, entre com a sua conta do Claude e tente de novo.' });
     };
     const conv = await newConversation();
     const events = await say(conv.id, 'Planeja a arquitetura do meu app');
