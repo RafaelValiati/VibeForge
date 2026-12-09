@@ -1,5 +1,12 @@
 # Registro de mudanças
 
+## 0.16.1 — O mapa não para na primeira IA que falha
+
+- **Se o Gemini falha, o Groq escreve**, e vice-versa: cada lote de pastas é oferecido às IAs grátis em ordem, até uma responder.
+- **Lotes de 10 pastas**, em vez de todas de uma vez: a resposta cabe no modelo e uma falha derruba só um lote.
+- **O motivo aparece na tela** (cota, rede, resposta fora do formato), em vez de só "não conseguiu descrever as pastas agora".
+- Sem nenhuma frase escrita, não nasce branch de memória para você mesclar à toa.
+
 ## 0.16.0 — Imagens e arquivos no chat
 
 - **Clipe e arrastar:** anexe até 6 imagens ou arquivos de texto por mensagem, com miniatura antes de enviar e na conversa.

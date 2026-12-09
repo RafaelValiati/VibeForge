@@ -39,6 +39,7 @@ import {
   buildMap,
   folderOf,
   mapDescriptions,
+  MAP_BATCH,
   mapPrompt,
   parseMapDescriptions,
   selectMap,
@@ -498,20 +499,21 @@ export async function buildApp(options: AppOptions): Promise<FastifyInstance> {
   app.post('/api/memory/map', async (_request, reply) => {
     const plan = await currentPlan();
     const team = plan ? await workersFor(plan) : [];
-    const writer = team.find((w) => !w.local) ?? team[0];
-    if (!writer) return reply.code(409).send({ error: 'Conecte o Groq ou o Gemini: são eles que escrevem o mapa, de graça.' });
+    if (team.length === 0) return reply.code(409).send({ error: 'Conecte o Groq ou o Gemini: são eles que escrevem o mapa, de graça.' });
     try {
       const result = await saveMemoryNow(async (memory, info) => {
         const missing = (await projectMap(info.root, memory))
           .filter((f) => !f.description)
           .sort((a, b) => b.files - a.files)
           .slice(0, 40);
-        if (missing.length === 0) return { memory, note: 'Todas as pastas já têm frase no mapa.' };
-        const { memory: next, added } = withMapDescriptions(memory, await describeFolders(writer, missing, new AbortController().signal));
-        return {
-          memory: next,
-          note: added > 0 ? `${added} ${added === 1 ? 'pasta descrita' : 'pastas descritas'} por ${writer.label}.` : `${writer.label} não conseguiu descrever as pastas agora.`,
-        };
+        if (missing.length === 0) return { memory, note: 'Todas as pastas já têm frase no mapa.', skip: true };
+        const done = await describeFolders(team, missing, new AbortController().signal);
+        const { memory: next, added } = withMapDescriptions(memory, done.descriptions);
+        const note =
+          added > 0
+            ? `${added} ${added === 1 ? 'pasta descrita' : 'pastas descritas'} por ${done.by.join(' e ')}.${done.problem ? ` Houve uma falha no caminho — ${done.problem}` : ''}`
+            : `Nenhuma pasta foi descrita agora. ${done.problem ?? 'As IAs grátis não responderam.'}`;
+        return { memory: next, note, skip: added === 0 };
       });
       return { ...result, settings: await settingsSnapshot() };
     } catch (error) {
@@ -1440,8 +1442,8 @@ A sua pasta e a branch \`${project.branch}\` não foram alteradas. ${bring}${mem
         const map = buildMap(await projectSymbols(options.bench.dir, { maxFiles: 3_000, maxBytes: 150_000, ttlMs: 0 }), mapDescriptions(memory));
         const missing = map.filter((f) => touched.has(f.folder) && !f.description).slice(0, 12);
         if (missing.length > 0) {
-          const described = await describeFolders(updater, missing, options.signal);
-          memory = withMapDescriptions(memory, described).memory;
+          const described = await describeFolders(options.team, missing, options.signal);
+          memory = withMapDescriptions(memory, described.descriptions).memory;
         }
       }
 
@@ -1462,22 +1464,56 @@ A sua pasta e a branch \`${project.branch}\` não foram alteradas. ${bring}${mem
     }
   }
 
-  /** Uma IA grátis escreve uma frase para cada pasta. Falhou: nenhuma frase, e o mapa segue só com as funções. */
-  async function describeFolders(worker: Worker, folders: MapFolder[], signal: AbortSignal): Promise<Record<string, string>> {
-    const model = chooseModel({ provider: worker.provider, models: worker.models }, 'leve').model;
-    try {
-      const text = await askWorker(worker.provider, model, mapPrompt(folders), signal, { quick: true, role: 'memoria', what: 'descrevendo pastas do mapa' });
-      await store.recordUsage(LOCAL_ACTOR, { provider: worker.provider, model, tier: 'fast', outcome: 'answered' });
-      return parseMapDescriptions(text, folders.map((f) => f.folder));
-    } catch {
-      await store.recordUsage(LOCAL_ACTOR, { provider: worker.provider, model, tier: 'fast', outcome: 'failed' });
-      return {};
+  /**
+   * Uma IA grátis escreve uma frase para cada pasta, em lotes pequenos.
+   * Se uma falhar ou responder fora do formato, a próxima da equipe tenta o mesmo lote:
+   * o mapa não fica refém de um provedor só. O motivo da falha volta para a tela.
+   */
+  async function describeFolders(
+    team: Worker[],
+    folders: MapFolder[],
+    signal: AbortSignal,
+  ): Promise<{ descriptions: Record<string, string>; by: string[]; problem: string | null }> {
+    const free = team.filter((w) => !w.local);
+    const writers = free.length > 0 ? free : team;
+    const descriptions: Record<string, string> = {};
+    const by = new Set<string>();
+    let problem: string | null = null;
+    for (let i = 0; i < folders.length && !signal.aborted; i += MAP_BATCH) {
+      const batch = folders.slice(i, i + MAP_BATCH);
+      for (const writer of writers) {
+        if (signal.aborted) break;
+        const model = chooseModel({ provider: writer.provider, models: writer.models }, 'leve').model;
+        try {
+          const text = await askWorker(writer.provider, model, mapPrompt(batch), signal, {
+            quick: true,
+            role: 'memoria',
+            what: 'descrevendo pastas do mapa',
+          });
+          const parsed = parseMapDescriptions(
+            text,
+            batch.map((f) => f.folder),
+          );
+          await store.recordUsage(LOCAL_ACTOR, { provider: writer.provider, model, tier: 'fast', outcome: 'answered' });
+          if (Object.keys(parsed).length === 0) {
+            problem ??= `${writer.label} respondeu fora do formato pedido.`;
+            continue;
+          }
+          Object.assign(descriptions, parsed);
+          by.add(writer.label);
+          break;
+        } catch (error) {
+          await store.recordUsage(LOCAL_ACTOR, { provider: writer.provider, model, tier: 'fast', outcome: 'failed' });
+          problem ??= `${writer.label}: ${error instanceof Error ? error.message : String(error)}`;
+        }
+      }
     }
+    return { descriptions, by: [...by], problem };
   }
 
   /** Grava a memória agora, numa branch só dela, sem esperar uma entrega da equipe. */
   async function saveMemoryNow(
-    transform?: (memory: Memory, project: ProjectInfo) => Promise<{ memory: Memory; note: string }>,
+    transform?: (memory: Memory, project: ProjectInfo) => Promise<{ memory: Memory; note: string; skip?: boolean }>,
   ): Promise<{ branch: string | null; message: string }> {
     const project = await activeProject();
     if (!project || 'error' in project.info) {
@@ -1488,6 +1524,8 @@ A sua pasta e a branch \`${project.branch}\` não foram alteradas. ${bring}${mem
     let note = '';
     if (transform) {
       const result = await transform(ctx.memory, info);
+      // Nada mudou: não vale criar uma branch para o usuário mesclar à toa.
+      if (result.skip) return { branch: null, message: result.note };
       ctx.memory = result.memory;
       note = result.note;
     }

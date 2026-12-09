@@ -26,6 +26,9 @@ export interface MapFolder {
 export const CODE_FILE = /\.(ts|tsx|mts|cts|js|jsx|mjs|cjs|vue|svelte|py|go|rs|java|kt|kts|cs|php|rb)$/i;
 /** O que o Inteligente recebe do mapa em cada mensagem. */
 export const MAP_BUDGET = 3_500;
+
+/** Pastas por pedido: lote pequeno cabe na resposta curta de um modelo grátis e falha em pedaço, não inteiro. */
+export const MAP_BATCH = 10;
 const MAX_SYMBOLS_PER_FILE = 12;
 const MAX_SYMBOLS_PER_FOLDER = 16;
 const FOLDER_DEPTH = 3;
