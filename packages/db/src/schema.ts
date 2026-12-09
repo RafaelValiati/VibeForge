@@ -75,7 +75,10 @@ export const providerSettings = sqliteTable(
       .references(() => users.id),
     provider: text('provider').notNull(),
     enabled: integer('enabled', { mode: 'boolean' }).notNull().default(false),
+    /** O modelo principal: é ele que responde quando não há motivo para trocar. */
     model: text('model').notNull(),
+    /** Os outros modelos liberados nesta IA, em JSON. O orquestrador troca entre eles por tarefa. */
+    extraModels: text('extra_models').notNull().default('[]'),
     updatedAt: integer('updated_at', { mode: 'number' }).notNull(),
   },
   (t) => [primaryKey({ columns: [t.workspaceId, t.userId, t.provider] })],

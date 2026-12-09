@@ -175,6 +175,8 @@ export interface ProviderStatus extends ProviderInfo {
   id: ProviderId;
   enabled: boolean;
   model: string | null;
+  /** Todos os modelos liberados nesta IA (o principal primeiro). O orquestrador troca entre eles por tarefa. */
+  models: string[];
   hasKey: boolean;
   /** Habilitado e pronto (com chave, ou com o programa local instalado): pode receber mensagens. */
   ready: boolean;
@@ -226,6 +228,8 @@ export const regenerateSchema = z.object({
 export const providerSettingsSchema = z.object({
   enabled: z.boolean(),
   model: z.string().trim().min(1).max(200),
+  /** Modelos extras liberados nesta IA, além do principal. */
+  extraModels: z.array(z.string().trim().min(1).max(200)).max(8).default([]),
   /** Ausente = mantém a chave atual. String vazia = apaga a chave. */
   apiKey: z.string().trim().max(500).optional(),
   /** Obrigatório para habilitar um provedor pago: o usuário confirma que entende a cobrança por uso. */

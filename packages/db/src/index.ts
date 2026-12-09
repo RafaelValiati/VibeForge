@@ -23,6 +23,8 @@ export interface Actor {
 export const LOCAL_ACTOR: Actor = { workspaceId: 'local', userId: 'local' };
 
 export interface ProviderSettingsRow {
+  /** Modelos extras liberados nesta IA, além do principal. */
+  extraModels?: string[];
   provider: ProviderId;
   enabled: boolean;
   model: string;
@@ -179,30 +181,54 @@ export class Store {
 
   // ---------- Provedores ----------
 
+  /** A coluna é JSON; um valor estragado não pode derrubar as configurações. */
+  private static parse(raw: string): string[] {
+    try {
+      const value = JSON.parse(raw);
+      return Array.isArray(value) ? value.filter((m): m is string => typeof m === 'string' && m.trim() !== '') : [];
+    } catch {
+      return [];
+    }
+  }
+
   async listProviderSettings(actor: Actor): Promise<ProviderSettingsRow[]> {
     const rows = await this.db
       .select({
         provider: schema.providerSettings.provider,
         enabled: schema.providerSettings.enabled,
         model: schema.providerSettings.model,
+        extraModels: schema.providerSettings.extraModels,
       })
       .from(schema.providerSettings)
       .where(owned(schema.providerSettings, actor));
-    return rows as ProviderSettingsRow[];
+    return rows.map((r) => ({
+      provider: r.provider as ProviderSettingsRow['provider'],
+      enabled: r.enabled,
+      model: r.model,
+      extraModels: Store.parse(r.extraModels),
+    }));
   }
 
   async saveProviderSettings(actor: Actor, row: ProviderSettingsRow): Promise<void> {
     const now = Date.now();
     await this.db
       .insert(schema.providerSettings)
-      .values({ ...row, workspaceId: actor.workspaceId, userId: actor.userId, updatedAt: now })
+      .values({
+        provider: row.provider,
+        enabled: row.enabled,
+        model: row.model,
+        extraModels: JSON.stringify(row.extraModels ?? []),
+        workspaceId: actor.workspaceId,
+        userId: actor.userId,
+        updatedAt: now,
+      })
       .onConflictDoUpdate({
         target: [
           schema.providerSettings.workspaceId,
           schema.providerSettings.userId,
           schema.providerSettings.provider,
         ],
-        set: { enabled: row.enabled, model: row.model, updatedAt: now },
+        set: { enabled: row.enabled, model: row.model, extraModels: JSON.stringify(row.extraModels ?? []), updatedAt: now },
       });
   }
 

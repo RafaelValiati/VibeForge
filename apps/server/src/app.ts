@@ -167,12 +167,15 @@ export async function buildApp(options: AppOptions): Promise<FastifyInstance> {
         const hasKey = info.kind === 'local' ? false : Boolean(await secrets.get(id).catch(() => null));
         const usable = info.kind === 'local' ? Boolean(local?.installed) : hasKey;
         const model = row?.model ?? null;
+        // O principal primeiro, depois os extras, sem repetir.
+        const models = model ? [model, ...(row?.extraModels ?? []).filter((m) => m !== model)] : [];
         const health = healthMap.get(id);
         return {
           id,
           ...info,
           enabled,
           model,
+          models,
           hasKey,
           local,
           ready: enabled && usable,
@@ -227,13 +230,13 @@ export async function buildApp(options: AppOptions): Promise<FastifyInstance> {
     const id = providerIdSchema.safeParse(request.params.id);
     const body = providerSettingsSchema.safeParse(request.body);
     if (!id.success || !body.success) return reply.code(400).send({ error: 'Dados inválidos.' });
-    const { apiKey, enabled, model, paidAcknowledged } = body.data;
+    const { apiKey, enabled, model, extraModels, paidAcknowledged } = body.data;
     if (PROVIDER_INFO[id.data].kind === 'local') {
       // Sem chave e sem aviso de cobrança: quem autentica e paga é a assinatura do próprio programa.
       if (!LOCAL_AGENT_MODELS.includes(model as (typeof LOCAL_AGENT_MODELS)[number])) {
         return reply.code(400).send({ error: `Escolha um modelo: ${LOCAL_AGENT_MODELS.join(', ')}.` });
       }
-      await store.saveProviderSettings(LOCAL_ACTOR, { provider: id.data, enabled, model });
+      await store.saveProviderSettings(LOCAL_ACTOR, { provider: id.data, enabled, model, extraModels });
       return settingsSnapshot();
     }
     if (enabled && PROVIDER_INFO[id.data].paid && paidAcknowledged !== true) {
@@ -247,7 +250,7 @@ export async function buildApp(options: AppOptions): Promise<FastifyInstance> {
     } catch {
       return reply.code(500).send({ error: 'Não foi possível acessar o cofre de senhas do sistema.' });
     }
-    await store.saveProviderSettings(LOCAL_ACTOR, { provider: id.data, enabled, model });
+    await store.saveProviderSettings(LOCAL_ACTOR, { provider: id.data, enabled, model, extraModels });
     return settingsSnapshot();
   });
 

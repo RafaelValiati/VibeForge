@@ -638,3 +638,30 @@ describe('o nível rápido é mesmo rápido', () => {
     expect(res.json().models.every((m: { fast?: boolean }) => typeof m.fast === 'boolean')).toBe(true);
   });
 });
+
+describe('vários modelos por IA', () => {
+  it('guarda os modelos extras e devolve o principal na frente', async () => {
+    await app.inject({
+      method: 'PUT',
+      url: '/api/providers/groq',
+      headers: auth,
+      payload: {
+        enabled: true,
+        model: 'llama-3.1-8b-instant',
+        extraModels: ['llama-3.3-70b-versatile', 'llama-3.1-8b-instant'],
+        apiKey: 'chave',
+      },
+    });
+    const res = await app.inject({ method: 'GET', url: '/api/settings', headers: auth });
+    const groq = res.json().providers.find((p: { id: string }) => p.id === 'groq');
+    // O principal vem primeiro e não se repete entre os extras.
+    expect(groq.models).toEqual(['llama-3.1-8b-instant', 'llama-3.3-70b-versatile']);
+  });
+
+  it('sem extras, a IA fica só com o modelo principal', async () => {
+    await connectGemini();
+    const res = await app.inject({ method: 'GET', url: '/api/settings', headers: auth });
+    const gemini = res.json().providers.find((p: { id: string }) => p.id === 'gemini');
+    expect(gemini.models).toEqual(['modelo-teste']);
+  });
+});

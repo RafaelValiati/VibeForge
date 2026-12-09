@@ -36,6 +36,13 @@
       "when": 1796800000000,
       "tag": "0004_tres_executores",
       "breakpoints": true
+    },
+    {
+      "idx": 5,
+      "version": "6",
+      "when": 1796810000000,
+      "tag": "0005_lista_de_modelos",
+      "breakpoints": true
     }
   ]
 }
