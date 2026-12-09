@@ -15,6 +15,7 @@
     "start": "pnpm --filter @vibeforge/web build && pnpm --filter @vibeforge/server start",
     "test": "vitest run",
     "typecheck": "pnpm -r typecheck",
+    "verificar": "pnpm typecheck && pnpm test",
     "db:generate": "pnpm --filter @vibeforge/db generate"
   },
   "devDependencies": {

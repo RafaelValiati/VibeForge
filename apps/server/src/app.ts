@@ -868,6 +868,8 @@ export async function buildApp(options: AppOptions): Promise<FastifyInstance> {
       };
       return smart;
     };
+    /** Lido por função: dentro de um fecho o TypeScript não sabe que loadSmart já preencheu. */
+    const smartIfLoaded = (): SmartContext | null => smart;
 
     let projectReads = 0;
     let pieceCount = 0;
@@ -1082,9 +1084,9 @@ export async function buildApp(options: AppOptions): Promise<FastifyInstance> {
       await store.recordMetrics(LOCAL_ACTOR, {
         messageId: message.id,
         tier: candidate.tier,
-        memoryChars: candidate.tier === 'fast' ? 0 : (smart?.context.length ?? 0),
+        memoryChars: candidate.tier === 'fast' ? 0 : (smartIfLoaded()?.context.length ?? 0),
         inputChars:
-          (candidate.tier === 'fast' ? FAST_SYSTEM_PROMPT.length : (smart?.system.length ?? SYSTEM_PROMPT.length)) +
+          (candidate.tier === 'fast' ? FAST_SYSTEM_PROMPT.length : (smartIfLoaded()?.system.length ?? SYSTEM_PROMPT.length)) +
           sentTurns.reduce((sum, t) => sum + t.content.length, 0),
         projectReads,
         pieces: pieceCount,

@@ -1,5 +1,10 @@
 # Registro de mudanças
 
+## 0.16.3 — `pnpm verificar`
+
+- Um comando só para tipos e testes, que também serve de comando de verificação do próprio VibeForge.
+- Correção de tipagem nas métricas da resposta.
+
 ## 0.16.2 — Quando o Rápido pede ajuda, o Inteligente entra com o projeto
 
 - **Correção:** na triagem, o Inteligente entrava sem a pasta do projeto, sem memória e sem mapa, e respondia que estava na pasta do próprio VibeForge e não conseguia abrir arquivos. Agora o contexto é carregado na hora da escalada.
