@@ -19,6 +19,8 @@ import {
   divisionInstructions,
   mergeTeamFiles,
   parseFileBlocks,
+  repairPrompt,
+  type CheckSummary,
   workerPrompt,
   type FileEdit,
   parseDivision,
@@ -58,6 +60,7 @@ import {
   createConversationSchema,
   listModelsSchema,
   providerIdSchema,
+  projectCheckSchema,
   projectSchema,
   providerSettingsSchema,
   regenerateSchema,
@@ -76,7 +79,15 @@ import {
   type RoutingSettings,
   type SettingsSnapshot,
 } from '@vibeforge/shared';
-import { deliverToBranch, inspectProject, listProjectFiles, readAtBase, type ProjectInfo } from '@vibeforge/workspace';
+import {
+  Workbench,
+  inspectProject,
+  listWorkingFiles,
+  readAtBase,
+  snapshotWorkingTree,
+  suggestCheckCommand,
+  type ProjectInfo,
+} from '@vibeforge/workspace';
 import { CONTENT_SECURITY_POLICY, allowedHosts, tokensMatch } from './security.js';
 
 export const SYSTEM_PROMPT = `Você é o VibeForge, um parceiro de projeto para pessoas que constroem software conversando com IA.
@@ -291,11 +302,35 @@ export async function buildApp(options: AppOptions): Promise<FastifyInstance> {
     const project = await activeProject();
     if (!project) return null;
     const { path, info } = project;
-    if ('error' in info) return { path, name: null, branch: null, head: null, uncommitted: 0, error: info.error };
-    return { path: info.root, name: info.name, branch: info.branch, head: info.head, uncommitted: info.uncommitted, error: null };
+    const checkCommand = (await store.getProject(LOCAL_ACTOR))?.checkCommand ?? null;
+    if ('error' in info) {
+      return { path, name: null, branch: null, head: null, uncommitted: 0, error: info.error, checkCommand, suggestedCheck: null };
+    }
+    return {
+      path: info.root,
+      name: info.name,
+      branch: info.branch,
+      head: info.head,
+      uncommitted: info.uncommitted,
+      error: null,
+      checkCommand,
+      suggestedCheck: await suggestCheckCommand(info.root),
+    };
   }
 
   app.get('/api/settings', async () => settingsSnapshot());
+
+  /**
+   * Liga (com um comando) ou desliga (vazio) a verificação antes da revisão.
+   * Quem liga é sempre o usuário: a verificação executa o código que a equipe escreveu.
+   */
+  app.put('/api/project/check', async (request, reply) => {
+    const body = projectCheckSchema.safeParse(request.body);
+    if (!body.success) return reply.code(400).send({ error: 'Dados inválidos.' });
+    if (!(await store.getProjectPath(LOCAL_ACTOR))) return reply.code(409).send({ error: 'Escolha a pasta do projeto primeiro.' });
+    await store.saveCheckCommand(LOCAL_ACTOR, body.data.command || null);
+    return settingsSnapshot();
+  });
 
   /** Escolhe (ou desliga, com caminho vazio) a pasta em que a equipe trabalha. */
   app.put('/api/project', async (request, reply) => {
@@ -552,7 +587,7 @@ export async function buildApp(options: AppOptions): Promise<FastifyInstance> {
     try {
       // A divisão só é oferecida ao inteligente, e só quando há alguém para executar.
       const team = decision.tier === 'smart' ? await workersFor(plan) : [];
-      const brief = workspace ? { name: workspace.name, files: await listProjectFiles(workspace.root, workspace.head) } : undefined;
+      const brief = workspace ? { name: workspace.name, files: await listWorkingFiles(workspace.root) } : undefined;
       const division = team.length > 0 ? divisionInstructions(team.map((w) => w.label), undefined, brief) : undefined;
       let result = await drive(runRoutedChat({ ...base, decision, division }));
       let routeReason = result.reason;
@@ -568,26 +603,71 @@ export async function buildApp(options: AppOptions): Promise<FastifyInstance> {
           result = await drive(runRoutedChat({ ...base, decision }));
           routeReason = result.reason;
         } else {
-          const results = await runTeam(pieces, team, send, abort.signal, workspace);
+          const start = workspace ? await startingPoint(workspace, send) : null;
+          const run = workspace && start ? { info: workspace, base: start.base } : null;
+          const results = await runTeam(pieces, team, send, abort.signal, run);
           const finished = results.filter((r) => r.output).length;
-          const merged = workspace ? mergeTeamFiles(results) : null;
-          turns = [
-            ...allTurns.slice(0, -1),
-            { role: 'user', content: reviewRequest(args.question, results, merged ? { conflicts: merged.conflicts } : undefined) },
-          ];
-          result = await drive(
-            runRoutedChat({
-              ...base,
-              decision: {
-                tier: 'smart',
-                reason: `revisando o trabalho da equipe (${finished} de ${pieces.length} pedaços prontos)`,
-                triage: false,
+          const merged = run ? mergeTeamFiles(results) : null;
+
+          // Modo projeto: a equipe grava numa cópia separada, que fica aberta até a entrega.
+          let bench: Workbench | null = null;
+          try {
+            let check: CheckSummary | null = null;
+            const refused: string[] = [];
+            const deleted = new Set<string>();
+            const command = run ? ((await store.getProject(LOCAL_ACTOR))?.checkCommand ?? null) : null;
+            if (run && merged) {
+              bench = await Workbench.open({
+                root: run.info.root,
+                base: run.base,
+                branchHint: args.question.split('\n')[0]!.slice(0, 60),
+                worktreesDir: worktreesDir(),
+              });
+              const applied = await bench.apply(merged.files);
+              refused.push(...applied.refused);
+              applied.deleted.forEach((d) => deleted.add(d));
+              if (command && (await bench.changed()).length > 0) {
+                check = await verifyAndRepair(bench, command, team, send, abort.signal, deleted);
+              }
+            }
+
+            turns = [
+              ...allTurns.slice(0, -1),
+              {
+                role: 'user',
+                content: reviewRequest(args.question, results, merged ? { conflicts: merged.conflicts, check } : undefined),
               },
-            }),
-          );
-          routeReason = `a equipe dividiu em ${pieces.length} pedaços; o orquestrador revisou`;
-          if (workspace && merged) {
-            delivery = await deliverWork(workspace, args.question, results, merged.files, result.text, result.candidate.label);
+            ];
+            result = await drive(
+              runRoutedChat({
+                ...base,
+                decision: {
+                  tier: 'smart',
+                  reason: `revisando o trabalho da equipe (${finished} de ${pieces.length} pedaços prontos)`,
+                  triage: false,
+                },
+              }),
+            );
+            routeReason = `a equipe dividiu em ${pieces.length} pedaços; o orquestrador revisou`;
+
+            if (bench && run && start) {
+              delivery = await finishDelivery({
+                bench,
+                project: run.info,
+                snapshotFiles: start.snapshotFiles,
+                question: args.question,
+                results,
+                reviewText: result.text,
+                reviewer: result.candidate.label,
+                command,
+                check,
+                refused,
+                deleted,
+                send,
+              });
+            }
+          } finally {
+            await bench?.close();
           }
         }
       }
@@ -651,17 +731,17 @@ export async function buildApp(options: AppOptions): Promise<FastifyInstance> {
   }
 
   /** Um executor faz um pedaço, no modelo escolhido pelo peso. */
-  async function runWorker(
+  const worktreesDir = () => options.worktreesDir ?? join(homedir(), '.vibeforge', 'worktrees');
+
+  /** Uma IA da equipe responde a um pedido, sem conversa: usado pelos executores e pelo conserto. */
+  async function askWorker(
     provider: ProviderId,
     model: string,
-    piece: DivisionPiece,
+    prompt: string,
     signal: AbortSignal,
-    project: ProjectInfo | null,
-  ): Promise<{ output: string; files?: FileEdit[] }> {
-    const attached = project
-      ? await readAtBase(project.root, project.head, [...new Set([...piece.reads, ...piece.writes])])
-      : undefined;
-    const history = [{ role: 'user' as const, content: workerPrompt(piece, attached) }];
+    options: { projectDir?: string; quick?: boolean } = {},
+  ): Promise<string> {
+    const history = [{ role: 'user' as const, content: prompt }];
     let text = '';
     if (isLocalProvider(provider)) {
       for await (const chunk of fromLocal(provider, {
@@ -669,7 +749,7 @@ export async function buildApp(options: AppOptions): Promise<FastifyInstance> {
         system: WORKER_SYSTEM_PROMPT,
         history,
         signal,
-        projectDir: project?.root,
+        projectDir: options.projectDir,
       })) {
         text += chunk;
       }
@@ -681,14 +761,31 @@ export async function buildApp(options: AppOptions): Promise<FastifyInstance> {
         system: WORKER_SYSTEM_PROMPT,
         history,
         abortSignal: signal,
-        // Pedaço leve não precisa de raciocínio: sai mais rápido.
-        providerOptions: piece.weight === 'leve' ? noThinkingOptions(provider, model) : undefined,
+        // Pedido leve não precisa de raciocínio: sai mais rápido.
+        providerOptions: options.quick ? noThinkingOptions(provider, model) : undefined,
       })) {
         if (chunk.type === 'text') text += chunk.text;
       }
     }
     if (!text.trim()) throw new Error('Resposta vazia.');
-    if (!project) return { output: text.trim() };
+    return text.trim();
+  }
+
+  async function runWorker(
+    provider: ProviderId,
+    model: string,
+    piece: DivisionPiece,
+    signal: AbortSignal,
+    project: { info: ProjectInfo; base: string } | null,
+  ): Promise<{ output: string; files?: FileEdit[] }> {
+    const attached = project
+      ? await readAtBase(project.info.root, project.base, [...new Set([...piece.reads, ...piece.writes])])
+      : undefined;
+    const text = await askWorker(provider, model, workerPrompt(piece, attached), signal, {
+      projectDir: project?.info.root,
+      quick: piece.weight === 'leve',
+    });
+    if (!project) return { output: text };
 
     const { files } = parseFileBlocks(text);
     // Pedaço que devia escrever e não escreveu nada falhou: outra IA tenta.
@@ -697,47 +794,155 @@ export async function buildApp(options: AppOptions): Promise<FastifyInstance> {
   }
 
   /**
-   * Grava o trabalho da equipe (com as correções da revisão por cima) numa branch nova
-   * e devolve o texto que vai no fim da resposta. A pasta do usuário não é tocada.
+   * O ponto de partida da equipe: o último commit, ou uma foto das mudanças sem commit
+   * quando existem. A pasta do usuário não é tocada em nenhum dos casos.
    */
-  async function deliverWork(
+  async function startingPoint(
     project: ProjectInfo,
-    question: string,
-    results: PieceResult[],
-    teamFiles: FileEdit[],
-    reviewText: string,
-    reviewer: string,
-  ): Promise<string> {
-    const fixes = parseFileBlocks(reviewText).files;
-    const final = new Map(teamFiles.map((f) => [f.path, f.content]));
-    for (const fix of fixes) final.set(fix.path, fix.content);
-    if (final.size === 0) return '**Nenhum arquivo foi escrito**, então nenhuma branch foi criada.';
-
-    const title = question.split('\n')[0]!.trim().slice(0, 60) || 'trabalho da equipe';
-    const credits = results
-      .filter((r) => r.output)
-      .map((r) => `- ${r.piece.title} (${r.label ?? 'equipe'})`)
-      .join('\n');
-    const message = `VibeForge: ${title}\n\nFeito pela equipe do VibeForge:\n${credits}\n\nRevisado por: ${reviewer}`;
-
+    send: (event: ChatStreamEvent) => void,
+  ): Promise<{ base: string; snapshotFiles: number }> {
     try {
-      const done = await deliverToBranch({
-        root: project.root,
-        base: project.head,
-        files: [...final.entries()].map(([path, content]) => ({ path, content })),
-        message,
-        branchHint: title,
-        worktreesDir: options.worktreesDir ?? join(homedir(), '.vibeforge', 'worktrees'),
+      const snapshot = await snapshotWorkingTree(project.root, project.head, join(worktreesDir(), 'indices'));
+      if (!snapshot) return { base: project.head, snapshotFiles: 0 };
+      send({
+        type: 'notice',
+        message: `${snapshot.included} ${snapshot.included === 1 ? 'mudança sua sem commit entra' : 'mudanças suas sem commit entram'} como ponto de partida da equipe.${
+          snapshot.skipped.length > 0 ? ` Ficaram de fora: ${snapshot.skipped.join(', ')}.` : ''
+        }`,
       });
-      if (!done) return '**Os arquivos ficaram iguais aos do último commit**, então nenhuma branch foi criada.';
-      const list = done.changed.slice(0, 20).map((f) => `- \`${f}\``).join('\n');
-      const more = done.changed.length > 20 ? `\n- e mais ${done.changed.length - 20}` : '';
-      const refused = done.refused.length > 0 ? `\n\n${done.refused.length} arquivo(s) recusado(s) por segurança: ${done.refused.join('; ')}` : '';
-      return `---
-**Entregue na branch \`${done.branch}\`**, a partir do commit \`${done.base.slice(0, 7)}\`. ${done.changed.length} ${done.changed.length === 1 ? 'arquivo mudou' : 'arquivos mudaram'}:
-${list}${more}${refused}
+      return { base: snapshot.sha, snapshotFiles: snapshot.included };
+    } catch (error) {
+      send({
+        type: 'notice',
+        message: `Não deu para incluir as mudanças sem commit (${error instanceof Error ? error.message : String(error)}). A equipe parte do último commit.`,
+      });
+      return { base: project.head, snapshotFiles: 0 };
+    }
+  }
 
-A sua pasta e a branch \`${project.branch}\` não foram alteradas. Para conferir: \`git diff ${project.branch}...${done.branch}\`. Para trazer: \`git merge ${done.branch}\`.`;
+  const MAX_REPAIRS = 2;
+
+  /**
+   * Roda a verificação e, se falhar, deixa a equipe gratuita tentar consertar antes
+   * de o orquestrador gastar cota revisando código quebrado.
+   */
+  async function verifyAndRepair(
+    bench: Workbench,
+    command: string,
+    team: Worker[],
+    send: (event: ChatStreamEvent) => void,
+    signal: AbortSignal,
+    deleted: Set<string>,
+  ): Promise<CheckSummary> {
+    send({ type: 'notice', message: `Rodando a verificação: ${command}` });
+    let result = await bench.check(command);
+    let repairs = 0;
+    while (!result.ok && repairs < MAX_REPAIRS && team.length > 0 && !signal.aborted) {
+      const fixer = team[repairs % team.length]!;
+      repairs += 1;
+      send({
+        type: 'notice',
+        message: `${result.timedOut ? 'A verificação passou do tempo' : 'A verificação falhou'}. ${fixer.label} está consertando (${repairs} de ${MAX_REPAIRS}).`,
+      });
+      const files = await bench.read(await bench.changed());
+      const prompt = repairPrompt({ command, ok: false, output: result.output, repairs }, files);
+      const model = chooseModel({ provider: fixer.provider, models: fixer.models }, 'forte').model;
+      try {
+        const text = await askWorker(fixer.provider, model, prompt, signal, { projectDir: bench.dir });
+        const edits = parseFileBlocks(text).files;
+        if (edits.length === 0) continue;
+        const applied = await bench.apply(edits);
+        applied.deleted.forEach((d) => deleted.add(d));
+        applied.written.forEach((w) => deleted.delete(w));
+        await store.recordUsage(LOCAL_ACTOR, { provider: fixer.provider, model, tier: 'fast', outcome: 'answered' });
+      } catch {
+        await store.recordUsage(LOCAL_ACTOR, { provider: fixer.provider, model, tier: 'fast', outcome: 'failed' });
+        continue;
+      }
+      send({ type: 'notice', message: 'Rodando a verificação de novo.' });
+      result = await bench.check(command);
+    }
+    send({
+      type: 'notice',
+      message: result.ok
+        ? repairs > 0
+          ? `A verificação passou depois de ${repairs} ${repairs === 1 ? 'conserto' : 'consertos'} da equipe.`
+          : 'A verificação passou.'
+        : 'A verificação ainda falha. O orquestrador vai tentar consertar na revisão.',
+    });
+    return { command, ok: result.ok, output: result.output, repairs };
+  }
+
+  /**
+   * Aplica as correções da revisão, confere de novo se for o caso e entrega numa
+   * branch nova. Devolve o texto que vai no fim da resposta.
+   */
+  async function finishDelivery(options: {
+    bench: Workbench;
+    project: ProjectInfo;
+    snapshotFiles: number;
+    question: string;
+    results: PieceResult[];
+    reviewText: string;
+    reviewer: string;
+    command: string | null;
+    check: CheckSummary | null;
+    refused: string[];
+    deleted: Set<string>;
+    send: (event: ChatStreamEvent) => void;
+  }): Promise<string> {
+    const { bench, project } = options;
+    let check = options.check;
+    try {
+      const fixes = parseFileBlocks(options.reviewText).files;
+      if (fixes.length > 0) {
+        const applied = await bench.apply(fixes);
+        options.refused.push(...applied.refused);
+        applied.deleted.forEach((d) => options.deleted.add(d));
+        applied.written.forEach((w) => options.deleted.delete(w));
+        // A revisão mexeu nos arquivos: confere de novo, para a entrega dizer a verdade.
+        if (options.command) {
+          options.send({ type: 'notice', message: 'Conferindo as correções da revisão.' });
+          const final = await bench.check(options.command);
+          check = { command: options.command, ok: final.ok, output: final.output, repairs: check?.repairs ?? 0 };
+        }
+      }
+
+      const title = options.question.split('\n')[0]!.trim().slice(0, 60) || 'trabalho da equipe';
+      const credits = options.results
+        .filter((r) => r.output)
+        .map((r) => `- ${r.piece.title} (${r.label ?? 'equipe'})`)
+        .join('\n');
+      const verified = check ? `\n\nVerificação: ${check.command} ${check.ok ? 'passou' : 'FALHOU'}` : '';
+      const done = await bench.commit(
+        `VibeForge: ${title}\n\nFeito pela equipe do VibeForge:\n${credits}\n\nRevisado por: ${options.reviewer}${verified}`,
+        options.refused,
+      );
+      if (!done) return '**Nenhum arquivo mudou**, então nenhuma branch foi criada.';
+
+      const list = done.changed
+        .slice(0, 20)
+        .map((f) => `- \`${f}\`${options.deleted.has(f) ? ' (apagado)' : ''}`)
+        .join('\n');
+      const more = done.changed.length > 20 ? `\n- e mais ${done.changed.length - 20}` : '';
+      const refused =
+        done.refused.length > 0 ? `\n\n${done.refused.length} arquivo(s) recusado(s) por segurança: ${done.refused.join('; ')}` : '';
+      const verification = !check
+        ? options.command
+          ? ''
+          : '\n\nA verificação está desligada. Ligue em Configurações → Projeto para a equipe testar antes de entregar.'
+        : check.ok
+          ? `\n\n**Verificação passou** (\`${check.command}\`)${check.repairs > 0 ? `, depois de ${check.repairs} ${check.repairs === 1 ? 'conserto' : 'consertos'} da equipe` : ''}.`
+          : `\n\n**A verificação falhou** (\`${check.command}\`). Confira antes do merge:\n\n\`\`\`text\n${check.output.slice(-1500)}\n\`\`\``;
+      const bring =
+        options.snapshotFiles > 0
+          ? `A branch começa com uma cópia ${options.snapshotFiles === 1 ? 'da sua mudança sem commit' : `das suas ${options.snapshotFiles} mudanças sem commit`}. Para trazer: faça o commit ${options.snapshotFiles === 1 ? 'dela' : 'delas'} e depois \`git merge ${done.branch}\`. Como a branch já tem essas mudanças, elas não entram em conflito com elas mesmas.`
+          : `Para conferir: \`git diff ${project.branch}...${done.branch}\`. Para trazer: \`git merge ${done.branch}\`.`;
+      return `---
+**Entregue na branch \`${done.branch}\`**. ${done.changed.length} ${done.changed.length === 1 ? 'arquivo mudou' : 'arquivos mudaram'}:
+${list}${more}${refused}${verification}
+
+A sua pasta e a branch \`${project.branch}\` não foram alteradas. ${bring}`;
     } catch (error) {
       app.log.warn('falha ao entregar na branch');
       return `**Não foi possível criar a branch:** ${error instanceof Error ? error.message : String(error)}. Os arquivos estão na resposta acima.`;
@@ -752,7 +957,7 @@ A sua pasta e a branch \`${project.branch}\` não foram alteradas. Para conferir
     workers: Worker[],
     send: (event: ChatStreamEvent) => void,
     signal: AbortSignal,
-    project: ProjectInfo | null,
+    project: { info: ProjectInfo; base: string } | null,
   ): Promise<PieceResult[]> {
     const routing = await store.getRouting(LOCAL_ACTOR);
     const byProvider = new Map(workers.map((w) => [w.provider, w]));

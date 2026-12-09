@@ -54,6 +54,9 @@ export const api = {
   autoTeam: () => request<SettingsSnapshot>('/api/team/auto', { method: 'POST', body: '{}' }),
   /** Caminho vazio desliga o projeto. */
   saveProject: (path: string) => request<SettingsSnapshot>('/api/project', { method: 'PUT', body: JSON.stringify({ path }) }),
+  /** Comando vazio desliga a verificação. */
+  saveCheck: (command: string) =>
+    request<SettingsSnapshot>('/api/project/check', { method: 'PUT', body: JSON.stringify({ command }) }),
 };
 
 export type ChatRequest =

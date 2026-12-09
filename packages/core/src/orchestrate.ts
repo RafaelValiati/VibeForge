@@ -157,26 +157,65 @@ export interface TeamFiles {
 
 /** Junta os arquivos da equipe e aponta onde dois pedaços escreveram o mesmo arquivo. */
 export function mergeTeamFiles(results: PieceResult[]): TeamFiles {
-  const byPath = new Map<string, { content: string; pieces: string[] }>();
+  const byPath = new Map<string, { file: FileEdit; pieces: string[] }>();
   for (const result of results) {
     for (const file of result.files ?? []) {
       const entry = byPath.get(file.path);
       if (entry) {
         entry.pieces.push(result.piece.title);
-        entry.content = file.content; // provisório: a revisão escolhe
+        entry.file = file; // provisório: a revisão escolhe
       } else {
-        byPath.set(file.path, { content: file.content, pieces: [result.piece.title] });
+        byPath.set(file.path, { file, pieces: [result.piece.title] });
       }
     }
   }
   return {
-    files: [...byPath.entries()].map(([path, e]) => ({ path, content: e.content })),
+    files: [...byPath.values()].map((e) => e.file),
     conflicts: [...byPath.entries()].filter(([, e]) => e.pieces.length > 1).map(([path, e]) => ({ path, pieces: e.pieces })),
   };
 }
 
 /** O pedido de revisão que o orquestrador recebe depois que a equipe trabalhou. */
-export function reviewRequest(question: string, results: PieceResult[], project?: { conflicts: TeamFiles['conflicts'] }): string {
+export interface CheckSummary {
+  command: string;
+  ok: boolean;
+  /** O fim da saída do comando. */
+  output: string;
+  /** Rodadas de conserto feitas pela equipe antes da revisão. */
+  repairs: number;
+}
+
+/**
+ * O pedido de conserto: a verificação falhou e um executor barato tenta resolver
+ * antes de o orquestrador gastar cota revisando código quebrado.
+ */
+export function repairPrompt(check: CheckSummary, files: AttachedFile[]): string {
+  const current = files.map((f) =>
+    f.content === null ? `- ${f.path}: foi apagado` : `\`\`\`\`\` arquivo-atual=${f.path}\n${f.content}\n\`\`\`\`\``,
+  );
+  return `A equipe alterou estes arquivos do projeto e a verificação falhou. Conserte para a verificação passar.
+
+Comando de verificação: ${check.command}
+
+Fim da saída:
+\`\`\`text
+${check.output || '(sem saída)'}
+\`\`\`
+
+Arquivos alterados pela equipe, como estão agora:
+
+${current.join('\n\n')}
+
+Devolva só os arquivos que precisam mudar para a verificação passar. Não mude o comportamento pedido, não apague testes para eles passarem e não desligue a verificação.
+
+${FILE_FORMAT_INSTRUCTIONS}`;
+}
+
+export function reviewRequest(
+  question: string,
+  results: PieceResult[],
+  project?: { conflicts: TeamFiles['conflicts']; check?: CheckSummary | null },
+): string {
   const parts = results.map((r, i) => {
     const header = `### Pedaço ${i + 1}: ${r.piece.title}${r.label ? ` (feito por ${r.label})` : ''}`;
     const brief = `Instrução que você deu:\n${r.piece.prompt}`;
@@ -212,6 +251,17 @@ MODO PROJETO: os arquivos que a equipe escreveu vão para uma branch nova assim 
             ? `
 - CONFLITOS: estes arquivos foram escritos por mais de um pedaço. Escreva obrigatoriamente a versão final de cada um, juntando o que cada pedaço fez:
 ${project.conflicts.map((c) => `  - ${c.path} (${c.pieces.join(', ')})`).join('\n')}`
+            : ''
+        }${
+          project.check
+            ? project.check.ok
+              ? `
+- VERIFICAÇÃO: \`${project.check.command}\` passou${project.check.repairs > 0 ? ` depois de ${project.check.repairs} conserto(s) da equipe` : ''}. Não quebre o que já passa.`
+              : `
+- VERIFICAÇÃO: \`${project.check.command}\` FALHOU${project.check.repairs > 0 ? ` mesmo depois de ${project.check.repairs} conserto(s) da equipe` : ''}. Conserte os arquivos para ela passar. Fim da saída:
+\`\`\`text
+${project.check.output || '(sem saída)'}
+\`\`\``
             : ''
         }`
       : ''

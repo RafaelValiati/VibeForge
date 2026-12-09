@@ -79,9 +79,12 @@ Em **Configurações → Projeto**, escolha a pasta de um repositório git. A pa
 - O Inteligente lê o projeto (só lê) antes de responder ou de dividir um trabalho.
 - Quando ele divide, cada executor recebe os arquivos de que precisa e devolve os arquivos completos que criou ou alterou. **As IAs nunca gravam direto:** o VibeForge confere cada caminho e grava ele mesmo.
 - O Inteligente revisa, corrige o que for preciso e resolve os casos em que dois pedaços mexeram no mesmo arquivo.
-- O resultado vira uma **branch nova** (`vibeforge/...`), feita a partir do último commit, numa cópia separada do projeto. A sua pasta de trabalho e a sua branch atual **nunca** são alteradas. A resposta diz o nome da branch, os arquivos que mudaram e como conferir (`git diff`) e trazer (`git merge`).
+- A equipe pode criar, alterar e **apagar** arquivos. Apagar só vale para arquivos (nunca pastas), e um link é apagado como link: o arquivo para onde ele aponta fica intacto.
+- **Ponto de partida:** a equipe parte de como a sua pasta está agora. Se você tem mudanças sem commit, o VibeForge tira uma foto delas num índice temporário, sem mexer na sua pasta, no seu índice nem nas suas branches. Arquivos novos que parecem segredo (`.env`, chaves `.pem`, `id_rsa`...) ou com mais de 2 MB ficam de fora da foto.
+- **Verificação antes da revisão** (desligada até você ligar): um comando seu, como `pnpm test`, roda na cópia do projeto, usando as dependências que você já instalou. Se falhar, uma IA da equipe tenta consertar até duas vezes, e o Claude só revisa depois. Se a revisão mexer nos arquivos, a verificação roda de novo. O VibeForge sugere o comando olhando o projeto, mas quem liga é você: a verificação executa no seu computador o código que as IAs escreveram.
+- O resultado vira uma **branch nova** (`vibeforge/...`) numa cópia separada do projeto. A sua pasta de trabalho e a sua branch atual **nunca** são alteradas. A resposta diz o nome da branch, os arquivos que mudaram ou foram apagados, o resultado da verificação e como conferir (`git diff`) e trazer (`git merge`).
 
-Proteções: nenhum caminho fora do projeto, nada dentro de `.git`, nenhum link simbólico seguido, e os hooks do repositório não rodam no commit do VibeForge. Mudanças que você ainda não commitou ficam de fora, porque a equipe parte do último commit.
+Proteções: nenhum caminho fora do projeto, nada dentro de `.git`, nenhum link simbólico seguido ao gravar, e os hooks do repositório não rodam no commit do VibeForge.
 
 ## Segurança e privacidade
 

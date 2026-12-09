@@ -79,3 +79,24 @@ describe('parseFileBlocks', () => {
     expect(files).toEqual([{ path: 'a.ts', content: 'x\n' }]);
   });
 });
+
+describe('apagar arquivos', () => {
+  it('bloco com a palavra apagar vira um pedido de apagar', () => {
+    const { files } = parseFileBlocks(['```apagar arquivo=src/velho.ts', '```', '```ts arquivo=src/novo.ts', 'x', '```'].join('\n'));
+    expect(files).toEqual([
+      { path: 'src/velho.ts', content: '', delete: true },
+      { path: 'src/novo.ts', content: 'x\n' },
+    ]);
+  });
+
+  it('apagar também passa pela conferência de caminho', () => {
+    const { files, rejected } = parseFileBlocks(['```apagar arquivo=../fora.ts', '```'].join('\n'));
+    expect(files).toEqual([]);
+    expect(rejected).toEqual(['../fora.ts']);
+  });
+
+  it('a palavra apagar dentro do caminho não conta', () => {
+    const { files } = parseFileBlocks(['```ts arquivo=src/apagar-conta.ts', 'x', '```'].join('\n'));
+    expect(files[0]).toEqual({ path: 'src/apagar-conta.ts', content: 'x\n' });
+  });
+});

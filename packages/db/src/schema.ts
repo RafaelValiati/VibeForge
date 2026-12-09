@@ -160,6 +160,8 @@ export const projectSettings = sqliteTable(
       .notNull()
       .references(() => users.id),
     path: text('path').notNull(),
+    /** Comando que confere o trabalho da equipe antes da revisão. Null: verificação desligada. */
+    checkCommand: text('check_command'),
     updatedAt: integer('updated_at', { mode: 'number' }).notNull(),
   },
   (t) => [primaryKey({ columns: [t.workspaceId, t.userId] })],
