@@ -59,7 +59,7 @@ Cada assinatura tem a sua fila: o Claude e o GPT podem trabalhar ao mesmo tempo,
 
 Para funcionar:
 
-- **Claude:** instale o Claude Code, rode `claude login` e clique em "Procurar de novo".
+- **Claude:** instale o Claude Code, abra o terminal, rode `claude` e entre com a sua conta (dentro dele, `/login` troca de conta) e clique em "Procurar de novo".
 - **GPT:** instale o Codex (`npm install -g @openai/codex`), rode `codex login`, escolha **Sign in with ChatGPT** e clique em "Procurar de novo". Não entre com chave de API: ela cobra por requisição.
 
 Como isso é feito, e o que não pode mudar:

@@ -14,7 +14,7 @@ import type { LocalAgentStatus } from '@vibeforge/shared';
  *   o ambiente é repassado intacto, então ele decide sozinho entre login da assinatura
  *   e ANTHROPIC_API_KEY, exatamente como faria no terminal.
  * - O VibeForge **nunca** lê, guarda nem repassa credenciais ou tokens de sessão.
- *   Quem faz login é o usuário, pelo próprio programa (`claude login`).
+ *   Quem faz login é o usuário, pelo próprio programa (`claude`, e `/login` dentro dele).
  * - O uso é cobrado direto na conta em que o usuário fez login.
  */
 
@@ -176,18 +176,44 @@ function statusFor(raw: string): number | undefined {
   return /usage limit|rate limit|quota|too many requests/i.test(raw) ? 429 : undefined;
 }
 
+/**
+ * O trecho da mensagem original que ajuda a entender o erro, numa linha só.
+ * Vai junto com a frase amigável: sem ele, um erro classificado errado vira um beco sem saída.
+ */
+export function errorDetail(raw: string, max = 240): string {
+  const clean = raw
+    .replace(/\u001b\[[0-9;]*[A-Za-z]/g, '')
+    .split(/\r?\n/)
+    .map((l) => l.trim())
+    .filter(Boolean);
+  const line = clean.find((l) => /error|erro|fail|denied|invalid|not |unable|cannot|can't/i.test(l)) ?? clean[0] ?? '';
+  return line.length > max ? `${line.slice(0, max - 1)}…` : line;
+}
+
+const withDetail = (message: string, raw: string) => {
+  const detail = errorDetail(raw);
+  return detail ? `${message} Mensagem do Claude Code: "${detail}"` : message;
+};
+
 function friendlyFor(raw: string): string {
   const text = raw.toLowerCase();
-  if (/authentication|not signed in|unauthorized|please run .*login|invalid api key/.test(text)) {
-    return 'O Claude Code não está logado. Abra o terminal, rode: claude login, e tente de novo.';
+  // Antes do login: "model not found" também tem "not found", e não é programa ausente.
+  if (/(model|modelo).{0,60}(not available|not found|isn't available|is not available|not supported|does not exist|invalid|not allowed)|not available on your (plan|subscription)|upgrade to (max|pro)/.test(text)) {
+    return withDetail(
+      'Esse modelo não está disponível no seu plano do Claude. Troque o modelo para sonnet em Configurações → Claude pela assinatura.',
+      raw,
+    );
+  }
+  if (/authentication|not (signed|logged) in|unauthorized|please run .*login|\/login|invalid api key|oauth/.test(text)) {
+    return withDetail('O Claude Code não está logado. Abra o terminal, rode: claude, entre com a sua conta do Claude e tente de novo.', raw);
   }
   if (/usage limit|rate limit|quota|too many requests/.test(text)) {
-    return 'A sua assinatura do Claude atingiu o limite de uso por enquanto. Tente mais tarde ou use outra IA.';
+    return withDetail('A sua assinatura do Claude atingiu o limite de uso por enquanto. Tente mais tarde ou use outra IA.', raw);
   }
-  if (/enoent|not found|command not found/.test(text)) {
+  if (/enoent|command not found|is not recognized/.test(text)) {
     return 'O Claude Code não foi encontrado neste computador.';
   }
-  return 'O Claude Code não conseguiu responder. Tente rodar o mesmo pedido no terminal para ver o erro completo.';
+  return withDetail('O Claude Code não conseguiu responder.', raw);
 }
 
 /**
