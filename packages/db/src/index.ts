@@ -7,7 +7,17 @@ import { and, asc, desc, eq, sql } from 'drizzle-orm';
 import { drizzle, type LibSQLDatabase } from 'drizzle-orm/libsql';
 import { migrate } from 'drizzle-orm/libsql/migrator';
 import type { SQLiteColumn } from 'drizzle-orm/sqlite-core';
-import type { ChatMessage, Conversation, MessageRole, ModelHealth, ModelStats, ProviderId, RoutingSettings, Tier } from '@vibeforge/shared';
+import type {
+  ChatMessage,
+  Conversation,
+  MessageRole,
+  MetricsGroup,
+  ModelHealth,
+  ModelStats,
+  ProviderId,
+  RoutingSettings,
+  Tier,
+} from '@vibeforge/shared';
 import * as schema from './schema.js';
 
 export { schema };
@@ -21,6 +31,23 @@ export interface Actor {
 }
 
 export const LOCAL_ACTOR: Actor = { workspaceId: 'local', userId: 'local' };
+
+export interface PendingMemory {
+  id: string;
+  kind: 'remember' | 'forget';
+  text: string;
+  createdAt: number;
+}
+
+export interface ResponseMetrics {
+  messageId: string;
+  tier: Tier;
+  memoryChars: number;
+  inputChars: number;
+  projectReads: number;
+  pieces: number;
+  piecePromptChars: number;
+}
 
 export interface ProviderSettingsRow {
   /** Modelos extras liberados nesta IA, além do principal. */
@@ -233,6 +260,88 @@ export class Store {
   }
 
   // ---------- Roteamento ----------
+
+  // ---------- Memória ----------
+
+  async addPendingMemory(actor: Actor, projectPath: string, kind: 'remember' | 'forget', text: string): Promise<void> {
+    await this.db.insert(schema.memoryPending).values({
+      id: randomUUID(),
+      workspaceId: actor.workspaceId,
+      userId: actor.userId,
+      projectPath,
+      kind,
+      text,
+      createdAt: Date.now(),
+    });
+  }
+
+  async listPendingMemory(actor: Actor, projectPath: string): Promise<PendingMemory[]> {
+    return this.db
+      .select({ id: schema.memoryPending.id, kind: schema.memoryPending.kind, text: schema.memoryPending.text, createdAt: schema.memoryPending.createdAt })
+      .from(schema.memoryPending)
+      .where(and(owned(schema.memoryPending, actor), eq(schema.memoryPending.projectPath, projectPath)))
+      .orderBy(asc(schema.memoryPending.createdAt));
+  }
+
+  async clearPendingMemory(actor: Actor, ids: string[]): Promise<void> {
+    for (const id of ids) {
+      await this.db.delete(schema.memoryPending).where(and(owned(schema.memoryPending, actor), eq(schema.memoryPending.id, id)));
+    }
+  }
+
+  // ---------- Medidas ----------
+
+  async recordMetrics(actor: Actor, row: ResponseMetrics): Promise<void> {
+    await this.db
+      .insert(schema.responseMetrics)
+      .values({ ...row, workspaceId: actor.workspaceId, userId: actor.userId, createdAt: Date.now() })
+      .onConflictDoNothing();
+  }
+
+  /** A pessoa pediu "Gerar de novo": a resposta anterior não serviu. */
+  async markRegenerated(actor: Actor, messageId: string): Promise<void> {
+    await this.db
+      .update(schema.responseMetrics)
+      .set({ regenerated: true })
+      .where(and(owned(schema.responseMetrics, actor), eq(schema.responseMetrics.messageId, messageId)));
+  }
+
+  /** Respostas do Inteligente desde `since`, separadas em com memória e sem memória. */
+  async metricsSummary(actor: Actor, since: number): Promise<{ withMemory: MetricsGroup; withoutMemory: MetricsGroup }> {
+    const rows = await this.db
+      .select({
+        memoryChars: schema.responseMetrics.memoryChars,
+        inputChars: schema.responseMetrics.inputChars,
+        projectReads: schema.responseMetrics.projectReads,
+        pieces: schema.responseMetrics.pieces,
+        piecePromptChars: schema.responseMetrics.piecePromptChars,
+        regenerated: schema.responseMetrics.regenerated,
+      })
+      .from(schema.responseMetrics)
+      .where(
+        and(
+          owned(schema.responseMetrics, actor),
+          eq(schema.responseMetrics.tier, 'smart'),
+          sql`${schema.responseMetrics.createdAt} >= ${since}`,
+        ),
+      );
+    const group = (list: typeof rows): MetricsGroup => {
+      const n = list.length;
+      const avg = (pick: (r: (typeof rows)[number]) => number, of = list) =>
+        of.length === 0 ? 0 : Math.round((of.reduce((sum, r) => sum + pick(r), 0) / of.length) * 10) / 10;
+      const team = list.filter((r) => r.pieces > 0);
+      return {
+        responses: n,
+        avgProjectReads: avg((r) => r.projectReads),
+        avgInputChars: avg((r) => r.inputChars),
+        avgMemoryChars: avg((r) => r.memoryChars),
+        avgPiecePromptChars: avg((r) => r.piecePromptChars, team),
+        teamResponses: team.length,
+        regenerateRate: n === 0 ? 0 : Math.round((list.filter((r) => r.regenerated).length / n) * 1000) / 1000,
+      };
+    };
+    return { withMemory: group(rows.filter((r) => r.memoryChars > 0)), withoutMemory: group(rows.filter((r) => r.memoryChars === 0)) };
+  }
 
   // ---------- Projeto ----------
 

@@ -127,15 +127,15 @@ export interface AttachedFile {
 }
 
 /** O que o executor recebe: a instrução e, no modo projeto, os arquivos e o formato de resposta. */
-export function workerPrompt(piece: DivisionPiece, attached?: AttachedFile[]): string {
-  if (!attached) return piece.prompt;
+export function workerPrompt(piece: DivisionPiece, attached?: AttachedFile[], memory?: string): string {
+  if (!attached) return memory ? `${memory}\n\n---\n\n${piece.prompt}` : piece.prompt;
   const files = attached.map((f) =>
     f.content === null
       ? `- ${f.path}: ainda não existe (você vai criar)`
       : `\`\`\`\`\` arquivo-atual=${f.path}\n${f.content}\n\`\`\`\`\``,
   );
   const writes = piece.writes.length > 0 ? `\n\nArquivos que você deve escrever: ${piece.writes.join(', ')}` : '';
-  return `${piece.prompt}${writes}
+  return `${memory ? `${memory}\n\n---\n\n` : ''}${piece.prompt}${writes}
 
 ${files.length > 0 ? `Arquivos do projeto, como estão agora:\n\n${files.join('\n\n')}\n\n` : ''}${FILE_FORMAT_INSTRUCTIONS}`;
 }

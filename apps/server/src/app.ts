@@ -20,7 +20,24 @@ import {
   mergeTeamFiles,
   parseFileBlocks,
   repairPrompt,
+  MEMORY_PATH,
+  SMART_MEMORY_BUDGET,
+  WORKER_MEMORY_BUDGET,
+  applyOps,
+  applyPending,
+  forget,
+  memoryCommand,
+  memoryUpdatePrompt,
+  parseMemory,
+  parseMemoryOps,
+  remember,
+  selectMemory,
+  serializeMemory,
+  trimMemory,
+  withAgentBlock,
   type CheckSummary,
+  type Memory,
+  type MemoryEntry,
   workerPrompt,
   type FileEdit,
   parseDivision,
@@ -69,6 +86,8 @@ import {
   type ChatMessage,
   type ChatStreamEvent,
   type LocalAgentStatus,
+  type MemoryMetrics,
+  type MemoryView,
   type ModelCatalog,
   type PieceWeight,
   type TeamPiece,
@@ -84,6 +103,8 @@ import {
   inspectProject,
   listWorkingFiles,
   readAtBase,
+  readMemoryFile,
+  staleNotes,
   snapshotWorkingTree,
   suggestCheckCommand,
   type ProjectInfo,
@@ -162,6 +183,7 @@ export async function buildApp(options: AppOptions): Promise<FastifyInstance> {
       history: Array<{ role: 'user' | 'assistant'; content: string }>;
       signal: AbortSignal;
       projectDir?: string;
+      onToolUse?: (name: string) => void;
     },
   ): AsyncGenerator<string> {
     const turn = (localQueues.get(provider) ?? Promise.resolve()).catch(() => undefined);
@@ -291,6 +313,40 @@ export async function buildApp(options: AppOptions): Promise<FastifyInstance> {
     return { providers, routing, teamNotes, project: await projectStatus() };
   }
 
+  interface MemoryContext {
+    memory: Memory;
+    stale: (entry: MemoryEntry) => boolean;
+    /** Ids da fila de "lembra/esquece" já incluída: saem dela quando a memória for gravada. */
+    pendingIds: string[];
+    fileExists: boolean;
+  }
+
+  /**
+   * A memória como vale agora: o arquivo na pasta (o que o usuário acabou de editar vale)
+   * mais a fila de "lembra/esquece" que ainda não foi para uma branch.
+   */
+  async function loadMemory(project: ProjectInfo): Promise<MemoryContext> {
+    const text = await readMemoryFile(project.root);
+    const pending = await store.listPendingMemory(LOCAL_ACTOR, project.root);
+    const memory = applyPending(parseMemory(text ?? ''), pending);
+    const notes = Object.values(memory.sections)
+      .flat()
+      .filter((e) => e.commit && e.files.length > 0)
+      .map((e) => ({ commit: e.commit!, files: e.files }));
+    const stale = await staleNotes(project.root, notes);
+    return {
+      memory,
+      stale: (e) => Boolean(e.commit) && stale.has(`${e.commit}|${e.files.join(',')}`),
+      pendingIds: pending.map((p) => p.id),
+      fileExists: text !== null,
+    };
+  }
+
+  const countEntries = (memory: Memory) =>
+    Object.values(memory.sections)
+      .flat()
+      .filter((e) => e.text !== '(nada anotado ainda)').length;
+
   /** O projeto ativo, conferido agora: a pasta pode ter mudado desde que foi escolhida. */
   async function activeProject(): Promise<{ path: string; info: ProjectInfo | { error: string } } | null> {
     const path = await store.getProjectPath(LOCAL_ACTOR);
@@ -304,9 +360,12 @@ export async function buildApp(options: AppOptions): Promise<FastifyInstance> {
     const { path, info } = project;
     const checkCommand = (await store.getProject(LOCAL_ACTOR))?.checkCommand ?? null;
     if ('error' in info) {
-      return { path, name: null, branch: null, head: null, uncommitted: 0, error: info.error, checkCommand, suggestedCheck: null };
+      return { path, name: null, branch: null, head: null, uncommitted: 0, error: info.error, checkCommand, suggestedCheck: null, memory: null };
     }
+    const memoryText = await readMemoryFile(info.root);
+    const pending = await store.listPendingMemory(LOCAL_ACTOR, info.root);
     return {
+      memory: { exists: memoryText !== null, entries: countEntries(parseMemory(memoryText ?? '')), pending: pending.length },
       path: info.root,
       name: info.name,
       branch: info.branch,
@@ -319,6 +378,37 @@ export async function buildApp(options: AppOptions): Promise<FastifyInstance> {
   }
 
   app.get('/api/settings', async () => settingsSnapshot());
+
+  /** A memória como está na pasta agora, mais o que espera a próxima entrega. */
+  app.get('/api/memory', async (_request, reply) => {
+    const project = await activeProject();
+    if (!project || 'error' in project.info) return reply.code(409).send({ error: 'Escolha uma pasta de projeto acessível.' });
+    const text = await readMemoryFile(project.info.root);
+    const pending = await store.listPendingMemory(LOCAL_ACTOR, project.info.root);
+    const view: MemoryView = {
+      exists: text !== null,
+      text: text ?? '',
+      pending: pending.map(({ kind, text: t, createdAt }) => ({ kind, text: t, createdAt })),
+    };
+    return view;
+  });
+
+  /** Grava a memória agora, numa branch só dela. */
+  app.post('/api/memory/save', async (_request, reply) => {
+    try {
+      const result = await saveMemoryNow();
+      return { ...result, settings: await settingsSnapshot() };
+    } catch (error) {
+      return reply.code(500).send({ error: `Não foi possível gravar a memória: ${error instanceof Error ? error.message : String(error)}` });
+    }
+  });
+
+  /** Respostas do Inteligente nos últimos 30 dias, com e sem memória. */
+  app.get('/api/metrics', async () => {
+    const since = Date.now() - 30 * 24 * 60 * 60 * 1000;
+    const summary: MemoryMetrics = { since, ...(await store.metricsSummary(LOCAL_ACTOR, since)) };
+    return summary;
+  });
 
   /**
    * Liga (com um comando) ou desliga (vazio) a verificação antes da revisão.
@@ -521,6 +611,16 @@ export async function buildApp(options: AppOptions): Promise<FastifyInstance> {
       send({ type: 'notice', message: `O projeto não está acessível (${project.info.error}). A equipe responde só no chat.` });
     }
 
+    // A memória vai só para o Inteligente (e para os executores, cada um com a sua parte). O Rápido não recebe.
+    const memoryCtx = workspace ? await loadMemory(workspace) : null;
+    const smartMemory = memoryCtx
+      ? selectMemory(memoryCtx.memory, { query: args.question, budget: SMART_MEMORY_BUDGET, audience: 'smart', stale: memoryCtx.stale })
+      : null;
+    const systemPrompt = smartMemory?.text ? `${SYSTEM_PROMPT}\n\n${smartMemory.text}` : SYSTEM_PROMPT;
+    let projectReads = 0;
+    let pieceCount = 0;
+    let piecePromptChars = 0;
+
     const stream = async function* (candidate: Candidate, req: StreamRequest) {
       if (isLocalProvider(candidate.provider)) {
         for await (const text of fromLocal(candidate.provider, {
@@ -530,6 +630,9 @@ export async function buildApp(options: AppOptions): Promise<FastifyInstance> {
           signal: req.signal,
           // O rápido não lê o projeto: ler arquivos custa tempo, e ele existe para responder na hora.
           projectDir: workspace && candidate.tier !== 'fast' ? workspace.root : undefined,
+          onToolUse: (name) => {
+            if (name === 'Read' || name === 'Glob' || name === 'Grep') projectReads += 1;
+          },
         })) {
           yield { type: 'text' as const, text };
         }
@@ -575,7 +678,7 @@ export async function buildApp(options: AppOptions): Promise<FastifyInstance> {
 
     const base = {
       plan,
-      systemPrompt: SYSTEM_PROMPT,
+      systemPrompt,
       fastSystemPrompt: FAST_SYSTEM_PROMPT,
       signal: abort.signal,
       cooldowns,
@@ -604,8 +707,10 @@ export async function buildApp(options: AppOptions): Promise<FastifyInstance> {
           routeReason = result.reason;
         } else {
           const start = workspace ? await startingPoint(workspace, send) : null;
-          const run = workspace && start ? { info: workspace, base: start.base } : null;
+          const run = workspace && start ? { info: workspace, base: start.base, memory: memoryCtx } : null;
           const results = await runTeam(pieces, team, send, abort.signal, run);
+          pieceCount = pieces.length;
+          piecePromptChars = Math.round(pieces.reduce((sum, p) => sum + p.prompt.length, 0) / pieces.length);
           const finished = results.filter((r) => r.output).length;
           const merged = run ? mergeTeamFiles(results) : null;
 
@@ -653,6 +758,9 @@ export async function buildApp(options: AppOptions): Promise<FastifyInstance> {
             if (bench && run && start) {
               delivery = await finishDelivery({
                 bench,
+                team,
+                signal: abort.signal,
+                memory: memoryCtx,
                 project: run.info,
                 snapshotFiles: start.snapshotFiles,
                 question: args.question,
@@ -690,6 +798,18 @@ export async function buildApp(options: AppOptions): Promise<FastifyInstance> {
         model: candidate.model,
         tier: candidate.tier,
         routeReason,
+      });
+      const sentTurns = turns.slice(candidate.tier === 'fast' ? -FAST_HISTORY_LIMIT : -HISTORY_LIMIT);
+      await store.recordMetrics(LOCAL_ACTOR, {
+        messageId: message.id,
+        tier: candidate.tier,
+        memoryChars: candidate.tier === 'fast' ? 0 : (smartMemory?.text.length ?? 0),
+        inputChars:
+          (candidate.tier === 'fast' ? FAST_SYSTEM_PROMPT.length : systemPrompt.length) +
+          sentTurns.reduce((sum, t) => sum + t.content.length, 0),
+        projectReads,
+        pieces: pieceCount,
+        piecePromptChars,
       });
       send({ type: 'done', message });
     } catch (error) {
@@ -776,12 +896,21 @@ export async function buildApp(options: AppOptions): Promise<FastifyInstance> {
     model: string,
     piece: DivisionPiece,
     signal: AbortSignal,
-    project: { info: ProjectInfo; base: string } | null,
+    project: { info: ProjectInfo; base: string; memory: MemoryContext | null } | null,
   ): Promise<{ output: string; files?: FileEdit[] }> {
     const attached = project
       ? await readAtBase(project.info.root, project.base, [...new Set([...piece.reads, ...piece.writes])])
       : undefined;
-    const text = await askWorker(provider, model, workerPrompt(piece, attached), signal, {
+    const memory = project?.memory
+      ? selectMemory(project.memory.memory, {
+          query: `${piece.title} ${piece.prompt}`,
+          files: [...piece.reads, ...piece.writes],
+          budget: WORKER_MEMORY_BUDGET,
+          audience: 'worker',
+          stale: project.memory.stale,
+        }).text
+      : '';
+    const text = await askWorker(provider, model, workerPrompt(piece, attached, memory || undefined), signal, {
       projectDir: project?.info.root,
       quick: piece.weight === 'leve',
     });
@@ -879,6 +1008,9 @@ export async function buildApp(options: AppOptions): Promise<FastifyInstance> {
    */
   async function finishDelivery(options: {
     bench: Workbench;
+    team: Worker[];
+    signal: AbortSignal;
+    memory: MemoryContext | null;
     project: ProjectInfo;
     snapshotFiles: number;
     question: string;
@@ -934,6 +1066,21 @@ export async function buildApp(options: AppOptions): Promise<FastifyInstance> {
         : check.ok
           ? `\n\n**Verificação passou** (\`${check.command}\`)${check.repairs > 0 ? `, depois de ${check.repairs} ${check.repairs === 1 ? 'conserto' : 'consertos'} da equipe` : ''}.`
           : `\n\n**A verificação falhou** (\`${check.command}\`). Confira antes do merge:\n\n\`\`\`text\n${check.output.slice(-1500)}\n\`\`\``;
+      const memoryNote = await updateMemoryInBranch({
+        bench,
+        memory: options.memory,
+        team: options.team,
+        signal: options.signal,
+        commit: done.commit,
+        facts: {
+          question: options.question,
+          pieces: options.results.filter((r) => r.output).map((r) => `${r.piece.title} (${r.label ?? 'equipe'})`),
+          changed: done.changed.filter((f) => !options.deleted.has(f)),
+          deleted: done.changed.filter((f) => options.deleted.has(f)),
+          check: check ? `${check.command} ${check.ok ? 'passou' : 'falhou'}` : null,
+          review: options.reviewText,
+        },
+      });
       const bring =
         options.snapshotFiles > 0
           ? `A branch começa com uma cópia ${options.snapshotFiles === 1 ? 'da sua mudança sem commit' : `das suas ${options.snapshotFiles} mudanças sem commit`}. Para trazer: faça o commit ${options.snapshotFiles === 1 ? 'dela' : 'delas'} e depois \`git merge ${done.branch}\`. Como a branch já tem essas mudanças, elas não entram em conflito com elas mesmas.`
@@ -942,11 +1089,184 @@ export async function buildApp(options: AppOptions): Promise<FastifyInstance> {
 **Entregue na branch \`${done.branch}\`**. ${done.changed.length} ${done.changed.length === 1 ? 'arquivo mudou' : 'arquivos mudaram'}:
 ${list}${more}${refused}${verification}
 
-A sua pasta e a branch \`${project.branch}\` não foram alteradas. ${bring}`;
+A sua pasta e a branch \`${project.branch}\` não foram alteradas. ${bring}${memoryNote ? `\n\n${memoryNote}` : ''}`;
     } catch (error) {
       app.log.warn('falha ao entregar na branch');
       return `**Não foi possível criar a branch:** ${error instanceof Error ? error.message : String(error)}. Os arquivos estão na resposta acima.`;
     }
+  }
+
+  const today = () => new Date().toISOString().slice(0, 10);
+
+  /**
+   * Grava a memória (com a fila de "lembra/esquece" e o que a entrega ensinou) e o trecho
+   * marcado no CLAUDE.md e no AGENTS.md, num commit à parte na mesma branch.
+   * Quem propõe as mudanças é uma IA grátis da equipe; quem aplica são as regras da memória.
+   */
+  async function writeMemory(
+    bench: Workbench,
+    memory: Memory,
+    fileExisted: boolean,
+  ): Promise<boolean> {
+    const current = (await bench.read([MEMORY_PATH]))[0]?.content ?? null;
+    // Sem arquivo e sem nada a anotar: não cria um arquivo vazio na branch de ninguém.
+    if (current === null && !fileExisted && countEntries(memory) === 0) return false;
+    const next = serializeMemory(trimMemory(memory).memory);
+    const edits: FileEdit[] = [];
+    if (next !== current) edits.push({ path: MEMORY_PATH, content: next });
+    // O trecho marcado só entra quando a memória existe (ou está nascendo agora).
+    if (fileExisted || edits.length > 0) {
+      for (const agentFile of ['CLAUDE.md', 'AGENTS.md']) {
+        const before = (await bench.read([agentFile]))[0]?.content ?? null;
+        const after = withAgentBlock(before);
+        if (after !== before) edits.push({ path: agentFile, content: after });
+      }
+    }
+    if (edits.length === 0) return false;
+    const applied = await bench.apply(edits);
+    return applied.written.length > 0;
+  }
+
+  async function updateMemoryInBranch(options: {
+    bench: Workbench;
+    memory: MemoryContext | null;
+    team: Worker[];
+    signal: AbortSignal;
+    commit: string;
+    /** O que a entrega fez: é daqui que a memória aprende. */
+    facts: Omit<Parameters<typeof memoryUpdatePrompt>[0], 'memory'>;
+  }): Promise<string> {
+    if (!options.memory) return '';
+    try {
+      // Parte da memória como está na branch (com o que a equipe escreveu) mais a fila do chat.
+      const inBranch = (await options.bench.read([MEMORY_PATH]))[0]?.content ?? '';
+      const pending = await store.listPendingMemory(LOCAL_ACTOR, options.bench.root);
+      let memory = applyPending(parseMemory(inBranch), pending);
+      let added = 0;
+      let removed = 0;
+
+      // A IA mais barata e rápida propõe; API grátis antes de assinatura.
+      const updater = options.team.find((w) => !w.local) ?? options.team[0];
+      if (updater && !options.signal.aborted) {
+        const model = chooseModel({ provider: updater.provider, models: updater.models }, 'media').model;
+        try {
+          const text = await askWorker(
+            updater.provider,
+            model,
+            memoryUpdatePrompt({ ...options.facts, memory: serializeMemory(memory) }),
+            options.signal,
+            { quick: true },
+          );
+          const result = applyOps(memory, parseMemoryOps(text), { date: today(), commit: options.commit.slice(0, 7) });
+          memory = result.memory;
+          added = result.added.length;
+          removed = result.removed.length;
+          await store.recordUsage(LOCAL_ACTOR, { provider: updater.provider, model, tier: 'fast', outcome: 'answered' });
+        } catch {
+          await store.recordUsage(LOCAL_ACTOR, { provider: updater.provider, model, tier: 'fast', outcome: 'failed' });
+        }
+      }
+
+      const changed = await writeMemory(options.bench, memory, options.memory.fileExists || inBranch !== '');
+      if (!changed) return '';
+      const sha = await options.bench.commitMore('VibeForge: memória do projeto');
+      if (!sha) return '';
+      await store.clearPendingMemory(LOCAL_ACTOR, pending.map((p) => p.id));
+      const parts = [
+        added > 0 ? `${added} ${added === 1 ? 'anotação nova' : 'anotações novas'}` : null,
+        removed > 0 ? `${removed} ${removed === 1 ? 'tirada' : 'tiradas'}` : null,
+        pending.length > 0 ? `${pending.length} ${pending.length === 1 ? 'pedido seu' : 'pedidos seus'} do chat` : null,
+      ].filter(Boolean);
+      return `**Memória atualizada** num commit à parte, na mesma branch${parts.length > 0 ? `: ${parts.join(', ')}` : ''}. Ela fica em \`${MEMORY_PATH}\`.`;
+    } catch (error) {
+      app.log.warn('falha ao atualizar a memória');
+      return `A memória não foi atualizada desta vez (${error instanceof Error ? error.message : String(error)}).`;
+    }
+  }
+
+  /** Grava a memória agora, numa branch só dela, sem esperar uma entrega da equipe. */
+  async function saveMemoryNow(): Promise<{ branch: string | null; message: string }> {
+    const project = await activeProject();
+    if (!project || 'error' in project.info) {
+      return { branch: null, message: 'Escolha uma pasta de projeto acessível em Configurações → Projeto.' };
+    }
+    const info = project.info;
+    const ctx = await loadMemory(info);
+    const pending = await store.listPendingMemory(LOCAL_ACTOR, info.root);
+    const snapshot = await snapshotWorkingTree(info.root, info.head, join(worktreesDir(), 'indices')).catch(() => null);
+    const bench = await Workbench.open({
+      root: info.root,
+      base: snapshot?.sha ?? info.head,
+      branchHint: 'memoria do projeto',
+      worktreesDir: worktreesDir(),
+    });
+    try {
+      if (!(await writeMemory(bench, ctx.memory, true))) return { branch: null, message: 'A memória já está gravada como está.' };
+      const done = await bench.commit('VibeForge: memória do projeto');
+      if (!done) return { branch: null, message: 'A memória já está gravada como está.' };
+      await store.clearPendingMemory(LOCAL_ACTOR, pending.map((p) => p.id));
+      return { branch: done.branch, message: `Memória gravada na branch ${done.branch}. Faça o merge para ela entrar no projeto.` };
+    } finally {
+      await bench.close();
+    }
+  }
+
+  /** "Lembra que..." e "esquece...": o VibeForge mesmo responde, sem gastar nenhuma IA. */
+  async function memoryReply(command: { kind: 'remember' | 'forget'; content: string }): Promise<string> {
+    const project = await activeProject();
+    if (!project || 'error' in project.info) {
+      return 'Para eu guardar memória, escolha a pasta do projeto em Configurações → Projeto. A memória fica num arquivo dentro dele, `.vibeforge/memoria.md`, que você pode ler e editar.';
+    }
+    const ctx = await loadMemory(project.info);
+    if (command.kind === 'remember') {
+      const result = remember(ctx.memory, command.content, today());
+      const entry = result.added[0];
+      if (!entry) return `Não anotei: ${result.refused[0] ?? 'não entendi o que anotar'}.`;
+      await store.addPendingMemory(LOCAL_ACTOR, project.info.root, 'remember', entry.text);
+      return `Anotado como fixo: “${entry.text}”. Já vale a partir da próxima resposta. Vai para \`${MEMORY_PATH}\` na próxima entrega da equipe, ou agora, em Configurações → Projeto → Salvar memória agora.`;
+    }
+    const result = forget(ctx.memory, command.content);
+    const entry = result.removed[0];
+    if (entry) {
+      await store.addPendingMemory(LOCAL_ACTOR, project.info.root, 'forget', entry.text);
+      return `Esquecido: “${entry.text}”. Já não vale a partir da próxima resposta, e sai do arquivo na próxima entrega.`;
+    }
+    if (result.candidates) {
+      return `Achei ${result.candidates.length} anotações com isso e não apaguei nenhuma, para não tirar a errada:\n\n${result.candidates
+        .map((c) => `- ${c.text}`)
+        .join('\n')}\n\nDiga "esquece" com mais palavras da que você quer tirar.`;
+    }
+    return 'Não achei nenhuma anotação com isso na memória.';
+  }
+
+  /** Responde sem IA, no mesmo formato de streaming da conversa. */
+  async function respondLocally(
+    reply: FastifyReply,
+    args: { conversationId: string; userMessage: ChatMessage; text: string; reason: string },
+  ) {
+    reply.hijack();
+    reply.raw.writeHead(200, {
+      'Content-Type': 'text/event-stream; charset=utf-8',
+      'Cache-Control': 'no-store',
+      Connection: 'keep-alive',
+      'X-Content-Type-Options': 'nosniff',
+    });
+    const send = (event: ChatStreamEvent) => reply.raw.write(`data: ${JSON.stringify(event)}\n\n`);
+    const id = randomUUID();
+    send({ type: 'start', userMessage: args.userMessage, assistantMessageId: id, replacedMessageId: null });
+    send({ type: 'delta', text: args.text });
+    const message = await store.addMessage(LOCAL_ACTOR, {
+      id,
+      conversationId: args.conversationId,
+      role: 'assistant',
+      content: args.text,
+      provider: null,
+      model: null,
+      tier: null,
+      routeReason: args.reason,
+    });
+    send({ type: 'done', message });
+    reply.raw.end();
   }
 
   const WEIGHT_ORDER: Record<PieceWeight, number> = { forte: 0, media: 1, leve: 2 };
@@ -957,7 +1277,7 @@ A sua pasta e a branch \`${project.branch}\` não foram alteradas. ${bring}`;
     workers: Worker[],
     send: (event: ChatStreamEvent) => void,
     signal: AbortSignal,
-    project: { info: ProjectInfo; base: string } | null,
+    project: { info: ProjectInfo; base: string; memory: MemoryContext | null } | null,
   ): Promise<PieceResult[]> {
     const routing = await store.getRouting(LOCAL_ACTOR);
     const byProvider = new Map(workers.map((w) => [w.provider, w]));
@@ -1035,6 +1355,20 @@ A sua pasta e a branch \`${project.branch}\` não foram alteradas. ${bring}`;
     if (!conversation) return reply.code(404).send({ error: 'Conversa não encontrada.' });
     const body = sendMessageSchema.safeParse(request.body);
     if (!body.success) return reply.code(400).send({ error: 'Mensagem vazia ou longa demais.' });
+
+    // "Lembra que..." e "esquece...": resposta na hora, sem IA nenhuma, nem conectada.
+    const command = memoryCommand(body.data.content);
+    if (command) {
+      const userMessage = await store.addMessage(LOCAL_ACTOR, { conversationId: conversation.id, role: 'user', content: body.data.content });
+      await respondLocally(reply, {
+        conversationId: conversation.id,
+        userMessage,
+        text: await memoryReply(command),
+        reason: 'memória do projeto, sem IA',
+      });
+      return;
+    }
+
     const plan = await currentPlan();
     if (!plan) return reply.code(409).send({ error: 'Nenhuma IA conectada. Abra as configurações e conecte um provedor.' });
 
@@ -1092,6 +1426,7 @@ A sua pasta e a branch \`${project.branch}\` não foram alteradas. ${bring}`;
     if (last.provider && last.model && last.tier) {
       await store.recordUsage(LOCAL_ACTOR, { provider: last.provider, model: last.model, tier: last.tier, outcome: 'redone' });
     }
+    await store.markRegenerated(LOCAL_ACTOR, last.id);
     await respond(request, reply, {
       conversationId: conversation.id,
       history: messages.slice(0, -1),

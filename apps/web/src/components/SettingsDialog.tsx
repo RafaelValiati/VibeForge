@@ -3,6 +3,7 @@ import { useEffect, useRef, useState } from 'react';
 import {
   CODEX_DEFAULT_MODEL,
   LOCAL_AGENT_MODELS,
+  type MemoryMetrics,
   type ProviderId,
   type ProviderStatus,
   type SettingsSnapshot,
@@ -354,6 +355,7 @@ function ProjectSection({ settings, onSaved }: { settings: SettingsSnapshot; onS
       )}
 
       {project && !project.error && <CheckSetting key={project.path} project={project} onSaved={onSaved} />}
+      {project && !project.error && <MemorySetting project={project} onSaved={onSaved} />}
     </section>
   );
 }
@@ -446,6 +448,121 @@ function CheckSetting({
         <p role="alert" className="mt-2 text-sm text-red-300">
           {error}
         </p>
+      )}
+    </div>
+  );
+}
+
+/**
+ * A memória do projeto: quanto tem, o que espera a próxima entrega e se ela está
+ * economizando de verdade (respostas do Inteligente com e sem memória).
+ */
+function MemorySetting({
+  project,
+  onSaved,
+}: {
+  project: NonNullable<SettingsSnapshot['project']>;
+  onSaved: (s: SettingsSnapshot) => void;
+}) {
+  const memory = project.memory;
+  const [busy, setBusy] = useState(false);
+  const [note, setNote] = useState<{ kind: 'ok' | 'error'; text: string } | null>(null);
+  const [metrics, setMetrics] = useState<MemoryMetrics | null>(null);
+
+  useEffect(() => {
+    let alive = true;
+    api
+      .getMetrics()
+      .then((m) => alive && setMetrics(m))
+      .catch(() => undefined);
+    return () => {
+      alive = false;
+    };
+  }, []);
+
+  const saveNow = async () => {
+    setBusy(true);
+    setNote(null);
+    try {
+      const result = await api.saveMemory();
+      onSaved(result.settings);
+      setNote({ kind: 'ok', text: result.message });
+    } catch (e) {
+      setNote({ kind: 'error', text: (e as Error).message });
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const total = (metrics?.withMemory.responses ?? 0) + (metrics?.withoutMemory.responses ?? 0);
+  const cell = (n: number, show: (n: number) => string, responses: number) => (responses === 0 ? '—' : show(n));
+  const rows: Array<[string, (g: MemoryMetrics['withMemory']) => string]> = [
+    ['Respostas do Inteligente', (g) => String(g.responses)],
+    ['Arquivos lidos por resposta', (g) => cell(g.avgProjectReads, (n) => n.toLocaleString('pt-BR'), g.responses)],
+    ['Instrução por pedaço (caracteres)', (g) => cell(g.avgPiecePromptChars, (n) => Math.round(n).toLocaleString('pt-BR'), g.teamResponses)],
+    ['Refeitas com “Gerar de novo”', (g) => cell(g.regenerateRate, (n) => `${Math.round(n * 100)}%`, g.responses)],
+    ['Memória por mensagem (caracteres)', (g) => cell(g.avgMemoryChars, (n) => Math.round(n).toLocaleString('pt-BR'), g.responses)],
+  ];
+
+  return (
+    <div className="mt-4 rounded-xl border border-ink-800 p-3.5">
+      <p className="flex items-center gap-2 text-sm font-medium text-ink-100">
+        Memória do projeto
+        <span className="rounded-full bg-ink-800 px-2 py-0.5 text-xs text-ink-300">
+          {memory && memory.entries > 0 ? `${memory.entries} ${memory.entries === 1 ? 'anotação' : 'anotações'}` : 'ainda vazia'}
+        </span>
+      </p>
+      <p className="mt-1 text-sm text-ink-400">
+        Fica em <code className="font-mono text-xs text-steel-300">.vibeforge/memoria.md</code> e vai junto com o Inteligente e
+        a equipe; o Rápido não recebe. Diga “lembra que…” ou “esquece…” no chat. O arquivo só muda dentro das branches que
+        a equipe entrega, e você pode editar à mão: o que você escreve vence.
+      </p>
+
+      {memory && memory.pending > 0 && (
+        <div className="mt-3 flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between">
+          <p className="text-sm text-ink-300">
+            {memory.pending} {memory.pending === 1 ? 'pedido seu espera' : 'pedidos seus esperam'} a próxima entrega. Já valem nas
+            respostas.
+          </p>
+          <button
+            type="button"
+            disabled={busy}
+            onClick={() => void saveNow()}
+            className="shrink-0 rounded-xl border border-forge-500/50 px-4 py-2.5 text-sm text-forge-300 transition hover:bg-forge-500/10 disabled:opacity-50"
+          >
+            Salvar memória agora
+          </button>
+        </div>
+      )}
+      {note && (
+        <p role="status" className={`mt-2 text-sm ${note.kind === 'ok' ? 'text-emerald-400' : 'text-red-300'}`}>
+          {note.text}
+        </p>
+      )}
+
+      {metrics && total > 0 && (
+        <div className="mt-4">
+          <p className="text-sm font-medium text-ink-100">Está economizando?</p>
+          <p className="mt-0.5 text-xs text-ink-400">Respostas do Inteligente nos últimos 30 dias.</p>
+          <table className="mt-2 w-full text-sm">
+            <thead>
+              <tr className="text-left text-xs text-ink-400">
+                <th className="py-1.5 pr-3 font-normal">Medida</th>
+                <th className="py-1.5 pr-3 text-right font-normal">Com memória</th>
+                <th className="py-1.5 text-right font-normal">Sem memória</th>
+              </tr>
+            </thead>
+            <tbody>
+              {rows.map(([label, value]) => (
+                <tr key={label} className="border-t border-ink-800">
+                  <td className="py-1.5 pr-3 text-ink-300">{label}</td>
+                  <td className="py-1.5 pr-3 text-right font-mono text-xs text-ink-100">{value(metrics.withMemory)}</td>
+                  <td className="py-1.5 text-right font-mono text-xs text-ink-100">{value(metrics.withoutMemory)}</td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
       )}
     </div>
   );

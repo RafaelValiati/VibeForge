@@ -57,6 +57,13 @@
       "when": 1796830000000,
       "tag": "0007_comando_de_verificacao",
       "breakpoints": true
+    },
+    {
+      "idx": 8,
+      "version": "6",
+      "when": 1796840000000,
+      "tag": "0008_memoria_e_medidas",
+      "breakpoints": true
     }
   ]
 }

@@ -1,5 +1,17 @@
 # Registro de mudanças
 
+## 0.12.0 — Memória do projeto
+
+- **`.vibeforge/memoria.md`**, em quatro partes: Básico, Padrões, Decisões e Andamento. Você lê e edita; o que você escreve vence.
+- **Cada IA recebe só o que interessa:** o Inteligente, as decisões ligadas ao pedido (até 6 mil caracteres); cada executor, as ligadas aos arquivos do pedaço (até 3 mil); o Rápido, nada.
+- **Atualizada com fatos depois de cada entrega**, por uma IA grátis, num commit à parte na mesma branch. Ela nunca tira o que você escreveu nem o que é fixo, e nunca guarda segredo.
+- **"Lembra que..." e "esquece..."** no chat: respondidos na hora, sem IA, e já valem na próxima resposta. "Esquece" ambíguo pergunta qual, em vez de apagar a errada.
+- **Anotação possivelmente velha** quando os arquivos dela mudaram muito desde o commit em que foi escrita.
+- **Salvar memória agora**, numa branch só dela, sem esperar uma entrega.
+- **Trecho marcado no `CLAUDE.md` e no `AGENTS.md`**, para o Claude Code e o Codex acharem a memória fora do VibeForge.
+- **Medidas:** arquivos lidos por resposta, tamanho das instruções da equipe, respostas refeitas e memória por mensagem, com e sem memória, em Configurações → Projeto.
+- 316 testes automatizados.
+
 ## 0.11.0 — A equipe confere o próprio trabalho
 
 - **Verificação antes da revisão.** Ligue um comando seu (o VibeForge sugere um, como `pnpm run typecheck && pnpm test`) e ele roda na cópia do projeto depois que a equipe escreve. Se falhar, uma IA grátis da equipe conserta até duas vezes, e o Claude só gasta cota revisando depois. Se a revisão mexer nos arquivos, a verificação roda de novo, para a entrega dizer a verdade.

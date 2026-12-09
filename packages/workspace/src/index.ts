@@ -3,7 +3,7 @@ import { randomBytes } from 'node:crypto';
 import { lstat, mkdir, readFile, readdir, realpath, rm, stat, symlink, unlink, writeFile } from 'node:fs/promises';
 import { basename, dirname, join, sep } from 'node:path';
 import { platform } from 'node:os';
-import { MAX_FILE_CHARS, normalizeProjectPath, type FileEdit } from '@vibeforge/core';
+import { MAX_FILE_CHARS, MEMORY_PATH, normalizeProjectPath, type FileEdit } from '@vibeforge/core';
 
 /**
  * Tudo o que o VibeForge faz no repositório do usuário passa por aqui.
@@ -241,6 +241,59 @@ export async function snapshotWorkingTree(root: string, head: string, scratchDir
   }
 }
 
+/**
+ * Lê a memória como está na pasta agora: o que o usuário acabou de editar já vale.
+ * Não segue link simbólico e recusa arquivo grande demais.
+ */
+export async function readProjectFile(root: string, rawPath: string, maxBytes = 200_000): Promise<string | null> {
+  const path = normalizeProjectPath(rawPath);
+  if (!path) return null;
+  let current = await realpath(root);
+  for (const segment of path.split('/')) {
+    current = join(current, segment);
+    const info = await lstat(current).catch(() => null);
+    if (!info || info.isSymbolicLink()) return null;
+  }
+  const info = await stat(current).catch(() => null);
+  if (!info?.isFile() || info.size > maxBytes) return null;
+  return readFile(current, 'utf8');
+}
+
+export const readMemoryFile = (root: string) => readProjectFile(root, MEMORY_PATH);
+
+/** Quantas linhas mudar nos arquivos de uma anotação para ela contar como possivelmente velha. */
+export const STALE_LINES = 40;
+
+/**
+ * Quais anotações podem ter ficado velhas: as que apontam para arquivos que mudaram
+ * bastante (ou sumiram) desde o commit em que foram escritas. Só o git, nenhuma IA.
+ * A chave de cada resultado é `commit|arquivo,arquivo`.
+ */
+export async function staleNotes(root: string, notes: Array<{ commit: string; files: string[] }>, limit = 40): Promise<Set<string>> {
+  const stale = new Set<string>();
+  const seen = new Set<string>();
+  for (const note of notes) {
+    if (seen.size >= limit) break;
+    const key = `${note.commit}|${note.files.join(',')}`;
+    if (seen.has(key) || note.files.length === 0) continue;
+    seen.add(key);
+    // Commit que não existe aqui (branch não trazida, histórico reescrito): sem como saber, sem aviso.
+    const known = await git(root, ['cat-file', '-e', `${note.commit}^{commit}`]);
+    if (known.code !== 0) continue;
+    const diff = await git(root, ['diff', '--numstat', note.commit, '--', ...note.files]);
+    if (diff.code !== 0) continue;
+    let lines = 0;
+    for (const row of diff.stdout.split('\n').filter(Boolean)) {
+      const [added, removed] = row.split('\t');
+      // Arquivo binário aparece como "-": conta como mudança grande.
+      lines += added === '-' || removed === '-' ? STALE_LINES : Number(added) + Number(removed);
+    }
+    const missing = await Promise.all(note.files.map((f) => lstat(join(root, ...f.split('/'))).then(() => false, () => true)));
+    if (lines >= STALE_LINES || missing.some(Boolean)) stale.add(key);
+  }
+  return stale;
+}
+
 /** Nome de branch seguro e que ainda não existe. */
 async function freeBranch(root: string, hint: string): Promise<string> {
   const now = new Date();
@@ -462,6 +515,20 @@ export class Workbench {
     const sha = await git(this.dir, ['rev-parse', 'HEAD']);
     this.committed = true;
     return { branch: this.branch, commit: sha.stdout.trim(), base: this.base, changed, refused };
+  }
+
+  /** Um commit a mais na mesma branch. Null quando nada mudou desde o último. */
+  async commitMore(message: string): Promise<string | null> {
+    await git(this.dir, ['add', '-A']);
+    const pending = await git(this.dir, ['diff', '--cached', '--quiet']);
+    if (pending.code === 0) return null;
+    const commit = await git(this.dir, [
+      '-c', 'user.name=VibeForge', '-c', 'user.email=vibeforge@localhost', '-c', 'commit.gpgsign=false',
+      'commit', '--quiet', '--no-verify', '-m', message,
+    ]);
+    if (commit.code !== 0) throw new Error(`commit falhou: ${commit.stderr.trim()}`);
+    this.committed = true;
+    return (await git(this.dir, ['rev-parse', 'HEAD'])).stdout.trim();
   }
 
   /** Apaga a cópia. A branch fica só se houve commit. */

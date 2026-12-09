@@ -228,3 +228,30 @@ process.stdin.on('end', () => { console.log(JSON.stringify({ type: 'result', is_
     rmSync(project, { recursive: true, force: true });
   });
 });
+
+describe('medida de leitura', () => {
+  it('conta cada ferramenta uma vez, mesmo repetida nas mensagens', async () => {
+    const tool = (id: string, name: string) =>
+      JSON.stringify({ type: 'assistant', message: { content: [{ type: 'tool_use', id, name, input: {} }] } });
+    const binary = fakeAgent([
+      tool('t1', 'Read'),
+      tool('t1', 'Read'),
+      tool('t2', 'Grep'),
+      JSON.stringify({ type: 'assistant', message: { content: [{ type: 'text', text: 'pronto' }] } }),
+      JSON.stringify({ type: 'result', is_error: false, result: 'pronto' }),
+    ]);
+    const used: string[] = [];
+    for await (const _ of streamLocalAgent({
+      binary,
+      model: 'sonnet',
+      systemPrompt: 'S',
+      history: [{ role: 'user', content: 'oi' }],
+      cwd: dir,
+      onToolUse: (name) => used.push(name),
+      signal: new AbortController().signal,
+    })) {
+      // consome
+    }
+    expect(used).toEqual(['Read', 'Grep']);
+  });
+});
