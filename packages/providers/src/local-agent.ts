@@ -123,6 +123,14 @@ export interface LocalTurn {
   content: string;
 }
 
+/**
+ * Pastas extras que o agente pode LER, além da pasta em que roda. Usado para ele
+ * abrir as imagens que o usuário anexou, que ficam fora do projeto.
+ */
+export interface LocalRunExtras {
+  readDirs?: string[];
+}
+
 /** Monta a conversa num único texto, já que o modo print recebe um prompt só. */
 export function renderConversation(history: LocalTurn[]): string {
   const previous = history.slice(0, -1);
@@ -149,6 +157,8 @@ export interface LocalAgentRun {
   cwd: string;
   /** Libera Read, Glob e Grep para ler o projeto. Escrever e executar continuam bloqueados. */
   readProject?: boolean;
+  /** Pastas extras que ele pode ler (os anexos do chat). Também liberam Read. */
+  readDirs?: string[];
   /** Avisa cada ferramenta que o agente usou (para medir quanto ele lê do projeto). */
   onToolUse?: (name: string) => void;
   signal: AbortSignal;
@@ -231,8 +241,9 @@ export async function* streamLocalAgent(run: LocalAgentRun): AsyncGenerator<stri
     run.model,
     '--append-system-prompt',
     run.systemPrompt,
+    ...(run.readDirs?.length ? ['--add-dir', ...run.readDirs] : []),
     '--disallowedTools',
-    ...(run.readProject ? CHAT_DISALLOWED.filter((t) => !READ_TOOLS.includes(t)) : CHAT_DISALLOWED),
+    ...(run.readProject || run.readDirs?.length ? CHAT_DISALLOWED.filter((t) => !READ_TOOLS.includes(t)) : CHAT_DISALLOWED),
     '--disable-slash-commands',
   ];
 
@@ -370,6 +381,10 @@ export interface LocalAgentAdapter {
     projectDir?: string;
     /** Cada ferramenta usada pelo agente, para medir quanto ele lê do projeto. */
     onToolUse?: (name: string) => void;
+    /** Pastas extras que ele pode ler, como a dos anexos do chat (Claude Code). */
+    readDirs?: string[];
+    /** Imagens anexadas, como caminhos absolutos (Codex manda com --image). */
+    images?: string[];
   }): AsyncIterable<string>;
 }
 
@@ -396,6 +411,7 @@ export function createLocalAgentAdapter(cwd: string): LocalAgentAdapter {
         history: options.history,
         cwd: options.projectDir ?? cwd,
         readProject: Boolean(options.projectDir),
+        readDirs: options.readDirs,
         onToolUse: options.onToolUse,
         signal: options.signal,
       });

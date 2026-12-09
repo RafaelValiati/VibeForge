@@ -15,6 +15,8 @@ export interface ServerConfig {
   agentCwd: string;
   /** Cópias temporárias do projeto, apagadas depois de cada entrega. */
   worktreesDir: string;
+  /** Arquivos e imagens que o usuário anexa no chat. */
+  uploadsDir: string;
 }
 
 export function loadConfig(env: NodeJS.ProcessEnv = process.env): ServerConfig {
@@ -31,6 +33,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): ServerConfig {
     sessionFile: join(home, 'session.json'),
     agentCwd: join(home, 'agente'),
     worktreesDir: join(home, 'worktrees'),
+    uploadsDir: join(home, 'anexos'),
     webDist: resolve(here, '..', '..', 'web', 'dist'),
   };
 }

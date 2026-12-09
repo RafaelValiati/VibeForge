@@ -64,6 +64,13 @@
       "when": 1796840000000,
       "tag": "0008_memoria_e_medidas",
       "breakpoints": true
+    },
+    {
+      "idx": 9,
+      "version": "6",
+      "when": 1796850000000,
+      "tag": "0009_anexos",
+      "breakpoints": true
     }
   ]
 }

@@ -5,7 +5,7 @@ import { join } from 'node:path';
 import { simulateReadableStream } from 'ai';
 import { MockLanguageModelV4 } from 'ai/test';
 import type { FastifyInstance } from 'fastify';
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { Store } from '@vibeforge/db';
 import { MemorySecretStore } from '@vibeforge/providers';
 import type { ChatStreamEvent } from '@vibeforge/shared';
@@ -94,6 +94,7 @@ beforeEach(async () => {
     localAgent,
     codexAgent,
     worktreesDir: join(dir, 'worktrees'),
+    uploadsDir: join(dir, 'anexos'),
     retryWaitMs: () => 0,
     catalog: async (provider, apiKey) => {
       catalogCalls.push({ provider, apiKey });
@@ -1718,5 +1719,179 @@ describe('escolher a pasta e criar o git', () => {
     const res = await app.inject({ method: 'POST', url: '/api/project/init', headers: auth, payload: { path: join(base, 'com-git') } });
     expect(res.statusCode).toBe(400);
     expect(res.json().error).toMatch(/já faz parte de um repositório/);
+  });
+});
+
+describe('anexos', () => {
+  // PNG de 1x1 pixel, de verdade.
+  const PNG = Buffer.from(
+    '89504e470d0a1a0a0000000d49484452000000010000000108060000001f15c4890000000d49444154789c6360000002000154a24f5d0000000049454e44ae426082',
+    'hex',
+  );
+  const upload = (bytes: Buffer, name: string) =>
+    app.inject({
+      method: 'POST',
+      url: `/api/uploads?name=${encodeURIComponent(name)}`,
+      headers: { ...auth, 'content-type': 'application/octet-stream' },
+      payload: bytes,
+    });
+  const send = async (id: string, content: string, attachmentIds: string[], mode = 'auto') => {
+    const res = await app.inject({
+      method: 'POST',
+      url: `/api/conversations/${id}/messages`,
+      headers: auth,
+      payload: { content, mode, attachmentIds },
+    });
+    return parseEvents(res.body);
+  };
+
+  async function connectAll() {
+    for (const [pid, m] of [
+      ['groq', 'llama-3.1-8b-instant'],
+      ['gemini', 'gemini-3.8-flash'],
+    ] as const) {
+      await app.inject({ method: 'PUT', url: `/api/providers/${pid}`, headers: auth, payload: { enabled: true, model: m, apiKey: 'chave' } });
+    }
+    await app.inject({ method: 'PUT', url: '/api/providers/claude-code', headers: auth, payload: { enabled: true, model: 'sonnet' } });
+  }
+
+  it('aceita imagem pelo conteúdo e devolve a ficha', async () => {
+    const res = await upload(PNG, 'tela.png');
+    expect(res.statusCode).toBe(200);
+    expect(res.json()).toMatchObject({ name: 'tela.png', kind: 'image', mime: 'image/png', bytes: PNG.length });
+  });
+
+  it('o nome não decide o tipo: um .png que é texto vira texto, e binário é recusado', async () => {
+    expect((await upload(Buffer.from('não sou imagem'), 'falso.png')).json()).toMatchObject({ kind: 'text' });
+    const bin = await upload(Buffer.from([0x00, 0x01, 0x02, 0xff, 0xfe]), 'programa.exe');
+    expect(bin.statusCode).toBe(415);
+    expect(bin.json().error).toMatch(/não é uma imagem/);
+  });
+
+  it('limpa o nome e recusa arquivo vazio', async () => {
+    expect((await upload(Buffer.from('x'), '../../etc/<senha>.txt')).json().name).toBe('senha.txt');
+    expect((await upload(Buffer.alloc(0), 'vazio.txt')).statusCode).toBe(400);
+  });
+
+  it('texto acima do limite é recusado com o motivo', async () => {
+    const res = await upload(Buffer.from('a'.repeat(200 * 1024 + 1)), 'grande.txt');
+    expect(res.statusCode).toBe(413);
+  });
+
+  it('serve o anexo para a miniatura só com o token', async () => {
+    const { id } = (await upload(PNG, 'tela.png')).json();
+    const ok = await app.inject({ method: 'GET', url: `/api/uploads/${id}`, headers: auth });
+    expect(ok.statusCode).toBe(200);
+    expect(ok.headers['content-type']).toBe('image/png');
+    expect(ok.rawPayload.equals(PNG)).toBe(true);
+    const sem = await app.inject({ method: 'GET', url: `/api/uploads/${id}`, headers: { host: auth.host } });
+    expect(sem.statusCode).toBe(401);
+  });
+
+  it('a política de conteúdo deixa a tela mostrar a imagem buscada com o token', async () => {
+    const res = await app.inject({ method: 'GET', url: '/', headers: { host: auth.host } });
+    expect(String(res.headers['content-security-policy'])).toContain("img-src 'self' data: blob:");
+  });
+
+  it('imagem vai para o Inteligente mesmo num "oi", e o Claude recebe o caminho e a permissão de ler', async () => {
+    const calls: Array<{ last: string; readDirs?: string[]; images?: string[] }> = [];
+    localAgent.stream = async function* (options) {
+      calls.push({ last: options.history.at(-1)?.content ?? '', readDirs: options.readDirs, images: options.images });
+      yield 'Vi a tela.';
+    };
+    await connectAll();
+    const { id: att } = (await upload(PNG, 'erro.png')).json();
+    const conv = (await newConversation()).id as string;
+    const events = await send(conv, 'oi', [att]);
+
+    expect(events.find((e) => e.type === 'route')).toMatchObject({ tier: 'smart', reason: 'imagem anexada' });
+    expect(calls[0]!.last).toMatch(/Imagens anexadas nesta mensagem/);
+    expect(calls[0]!.last).toMatch(new RegExp(`erro\\.png: .*${att}\\.png`));
+    expect(calls[0]!.readDirs).toEqual([join(dir, 'anexos')]);
+    expect(calls[0]!.images).toEqual([join(dir, 'anexos', `${att}.png`)]);
+    expect(textOf(events)).toBe('Vi a tela.');
+  });
+
+  it('modelo de API recebe a imagem como imagem', async () => {
+    const prompts: unknown[] = [];
+    models.gemini = new MockLanguageModelV4({
+      doStream: async (call) => {
+        prompts.push(call.prompt);
+        return (streamingModel(['Vi.']) as unknown as { doStream: (c: unknown) => unknown }).doStream(call) as never;
+      },
+    });
+    await app.inject({ method: 'PUT', url: '/api/providers/gemini', headers: auth, payload: { enabled: true, model: 'gemini-3.8-flash', apiKey: 'chave' } });
+    const { id: att } = (await upload(PNG, 'tela.png')).json();
+    const conv = (await newConversation()).id as string;
+    await send(conv, 'o que tem nessa tela?', [att], 'smart');
+    const user = (prompts[0] as Array<{ role: string; content: Array<{ type: string; mediaType?: string; text?: string }> }>).find((m) => m.role === 'user')!;
+    expect(user.content.some((p) => p.type === 'text' && p.text === 'o que tem nessa tela?')).toBe(true);
+    expect(user.content.some((p) => p.type === 'file' && p.mediaType === 'image/png')).toBe(true);
+  });
+
+  it('arquivo de texto vai dentro da mensagem, e mensagem só com anexo é aceita', async () => {
+    const prompts: string[] = [];
+    const capture = new MockLanguageModelV4({
+      doStream: async (call) => {
+        prompts.push(JSON.stringify(call.prompt));
+        return (streamingModel(['ok']) as unknown as { doStream: (c: unknown) => unknown }).doStream(call) as never;
+      },
+    });
+    models.groq = capture;
+    models.gemini = capture;
+    await connectAll();
+    const { id: att } = (await upload(Buffer.from('ERRO: conexão recusada na porta 5432'), 'log.txt')).json();
+    const conv = (await newConversation()).id as string;
+    const events = await send(conv, '', [att], 'fast');
+    expect(events.some((e) => e.type === 'done')).toBe(true);
+    expect(prompts.join('')).toContain('conexão recusada na porta 5432');
+    expect(prompts.join('')).toContain('anexo=log.txt');
+  });
+
+  it('a mensagem guarda os anexos, e um anexo não vai em duas mensagens', async () => {
+    await connectAll();
+    localAgent.stream = async function* () {
+      yield 'ok';
+    };
+    const { id: att } = (await upload(PNG, 'tela.png')).json();
+    const conv = (await newConversation()).id as string;
+    await send(conv, 'veja', [att], 'smart');
+    await send(conv, 'de novo', [att], 'smart');
+    const list = (await app.inject({ method: 'GET', url: `/api/conversations/${conv}/messages`, headers: auth })).json();
+    const users = list.filter((m: { role: string }) => m.role === 'user');
+    expect(users[0].attachments).toMatchObject([{ id: att, name: 'tela.png', kind: 'image' }]);
+    expect(users[1].attachments).toEqual([]);
+  });
+
+  it('mensagem sem texto e sem anexo é recusada', async () => {
+    await connectAll();
+    const conv = (await newConversation()).id as string;
+    const res = await app.inject({ method: 'POST', url: `/api/conversations/${conv}/messages`, headers: auth, payload: { content: '  ' } });
+    expect(res.statusCode).toBe(400);
+  });
+
+  it('anexo que nunca foi enviado sai do disco no próximo início', async () => {
+    const { id: att } = (await upload(PNG, 'esquecido.png')).json();
+    const { id: used } = (await upload(PNG, 'usado.png')).json();
+    await connectAll();
+    localAgent.stream = async function* () {
+      yield 'ok';
+    };
+    await send((await newConversation()).id as string, 'veja', [used], 'smart');
+    expect(existsSync(join(dir, 'anexos', `${att}.png`))).toBe(true);
+
+    // Dois dias depois, o VibeForge abre de novo.
+    await app.close();
+    const later = Date.now() + 2 * 24 * 60 * 60 * 1000;
+    const clock = vi.spyOn(Date, 'now').mockReturnValue(later);
+    try {
+      app = await buildApp({ store, secrets, token: TOKEN, port: PORT, webDist: join(dir, 'web'), uploadsDir: join(dir, 'anexos'), localAgent });
+      await app.ready();
+    } finally {
+      clock.mockRestore();
+    }
+    expect(existsSync(join(dir, 'anexos', `${att}.png`))).toBe(false);
+    // O que foi enviado numa mensagem fica.
+    expect(existsSync(join(dir, 'anexos', `${used}.png`))).toBe(true);
   });
 });

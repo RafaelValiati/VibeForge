@@ -216,3 +216,26 @@ export const responseMetrics = sqliteTable(
   },
   (t) => [index('response_metrics_by_time').on(t.workspaceId, t.userId, t.createdAt)],
 );
+
+/** Arquivos e imagens anexados no chat. O conteúdo fica em disco; aqui vai só a ficha. */
+export const attachments = sqliteTable(
+  'attachments',
+  {
+    id: text('id').primaryKey(),
+    workspaceId: text('workspace_id')
+      .notNull()
+      .references(() => workspaces.id),
+    userId: text('user_id')
+      .notNull()
+      .references(() => users.id),
+    /** Null enquanto o anexo ainda não foi enviado em nenhuma mensagem. */
+    messageId: text('message_id').references(() => messages.id, { onDelete: 'cascade' }),
+    name: text('name').notNull(),
+    kind: text('kind', { enum: ['image', 'text'] }).notNull(),
+    mime: text('mime').notNull(),
+    ext: text('ext').notNull(),
+    bytes: integer('bytes').notNull(),
+    createdAt: createdAt(),
+  },
+  (t) => [index('attachments_by_message').on(t.messageId)],
+);

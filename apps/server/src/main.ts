@@ -19,6 +19,7 @@ const app = await buildApp({
   webDist: config.webDist,
   localAgentCwd: config.agentCwd,
   worktreesDir: config.worktreesDir,
+  uploadsDir: config.uploadsDir,
   logger: true,
 });
 

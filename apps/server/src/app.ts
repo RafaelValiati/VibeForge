@@ -70,6 +70,7 @@ import {
   createLocalAgentAdapter,
   describeLocalAgentError,
   noThinkingOptions,
+  type TurnImage,
   describeProviderError,
   streamChat,
   type LocalAgentAdapter,
@@ -96,6 +97,7 @@ import {
   sendMessageSchema,
   type ChatMessage,
   type ChatStreamEvent,
+  type Attachment,
   type LocalAgentStatus,
   type LiveCall,
   type LiveRole,
@@ -127,6 +129,7 @@ import {
   suggestCheckCommand,
   type ProjectInfo,
 } from '@vibeforge/workspace';
+import { MAX_IMAGE_BYTES, MAX_PER_MESSAGE, MAX_TEXT_BYTES, MAX_TEXT_IN_PROMPT, UploadStore, safeName, sniff } from './uploads.js';
 import { CONTENT_SECURITY_POLICY, allowedHosts, tokensMatch } from './security.js';
 
 export const SYSTEM_PROMPT = `Você é o VibeForge, um parceiro de projeto para pessoas que constroem software conversando com IA.
@@ -164,6 +167,8 @@ export interface AppOptions {
   localAgent?: LocalAgentAdapter;
   /** Onde ficam as cópias temporárias do projeto. Padrão: ~/.vibeforge/worktrees. */
   worktreesDir?: string;
+  /** Onde ficam os anexos do chat. Padrão: ~/.vibeforge/anexos. */
+  uploadsDir?: string;
   /** GPT pela assinatura, pelo Codex instalado no computador. Trocável nos testes. */
   codexAgent?: LocalAgentAdapter;
   /** Consulta a lista de modelos no provedor. Trocável nos testes. */
@@ -211,6 +216,8 @@ export async function buildApp(options: AppOptions): Promise<FastifyInstance> {
       signal: AbortSignal;
       projectDir?: string;
       onToolUse?: (name: string) => void;
+      readDirs?: string[];
+      images?: string[];
     },
   ): AsyncGenerator<string> {
     const turn = (localQueues.get(provider) ?? Promise.resolve()).catch(() => undefined);
@@ -226,6 +233,18 @@ export async function buildApp(options: AppOptions): Promise<FastifyInstance> {
   const describeAnyError = (error: unknown) => describeLocalAgentError(error) ?? describeProviderError(error);
   const hosts = allowedHosts(options.port);
   const app = Fastify({ logger: options.logger ?? false, bodyLimit: 256 * 1024 });
+  const uploadsFolder = () => options.uploadsDir ?? join(homedir(), '.vibeforge', 'anexos');
+  const uploads = new UploadStore(uploadsFolder());
+  // Anexo que subiu mas nunca foi enviado numa mensagem (a pessoa desistiu): sai do disco depois de um dia.
+  app.addHook('onReady', async () => {
+    const stale = await store.staleAttachments(LOCAL_ACTOR, Date.now() - 24 * 60 * 60 * 1000).catch(() => []);
+    for (const row of stale) {
+      await uploads.remove(row.id, row.ext);
+      await store.deleteAttachment(LOCAL_ACTOR, row.id);
+    }
+  });
+  // Anexo chega como bytes crus: sem multipart, sem base64 inchando a memória.
+  app.addContentTypeParser('application/octet-stream', { parseAs: 'buffer', bodyLimit: MAX_IMAGE_BYTES }, (_request, body, done) => done(null, body));
   // Um POST sem corpo é legítimo nestas rotas; sem isto o parser devolve 400.
   app.addContentTypeParser('application/json', { parseAs: 'string' }, (_request, body, done) => {
     const text = String(body).trim();
@@ -519,6 +538,44 @@ export async function buildApp(options: AppOptions): Promise<FastifyInstance> {
     return settingsSnapshot();
   });
 
+  /**
+   * Recebe um anexo. O tipo é decidido pelo conteúdo, não pelo nome: um arquivo que
+   * não é imagem nem texto é recusado, em vez de virar lixo na conversa.
+   */
+  app.post<{ Querystring: { name?: string } }>('/api/uploads', async (request, reply) => {
+    const bytes = request.body;
+    if (!Buffer.isBuffer(bytes) || bytes.length === 0) return reply.code(400).send({ error: 'Arquivo vazio.' });
+    const name = safeName(request.query.name ?? 'arquivo');
+    const found = sniff(bytes, name);
+    if (!found) {
+      return reply.code(415).send({ error: `"${name}" não é uma imagem (PNG, JPEG, GIF ou WebP) nem um arquivo de texto.` });
+    }
+    const limit = found.kind === 'image' ? MAX_IMAGE_BYTES : MAX_TEXT_BYTES;
+    if (bytes.length > limit) {
+      return reply
+        .code(413)
+        .send({ error: `"${name}" tem ${(bytes.length / 1024 / 1024).toFixed(1)} MB. O limite é ${Math.round(limit / 1024 / 1024) || Math.round(limit / 1024) + ' KB'}${limit >= 1024 * 1024 ? ' MB' : ''}.` });
+    }
+    const saved = await uploads.save(bytes, found.ext);
+    const row = { id: saved.id, name, kind: found.kind, mime: found.mime, ext: found.ext, bytes: bytes.length };
+    await store.addAttachment(LOCAL_ACTOR, row);
+    const view: Attachment = { id: row.id, name, kind: row.kind, mime: row.mime, bytes: row.bytes };
+    return view;
+  });
+
+  /** Devolve o anexo, para a interface mostrar a miniatura. */
+  app.get<{ Params: { id: string } }>('/api/uploads/:id', async (request, reply) => {
+    const row = await store.getAttachment(LOCAL_ACTOR, request.params.id);
+    if (!row) return reply.code(404).send({ error: 'Anexo não encontrado.' });
+    const bytes = await uploads.read(row.id, row.ext).catch(() => null);
+    if (!bytes) return reply.code(404).send({ error: 'O arquivo do anexo não está mais no disco.' });
+    return reply
+      .header('Content-Type', row.mime)
+      .header('Content-Disposition', `inline; filename="${encodeURIComponent(row.name)}"`)
+      .header('Cache-Control', 'private, max-age=3600')
+      .send(bytes);
+  });
+
   /** Navega pelas pastas do computador, para escolher o projeto sem digitar caminho. */
   app.get('/api/folders', async (request, reply) => {
     const query = foldersSchema.safeParse(request.query ?? {});
@@ -711,15 +768,47 @@ export async function buildApp(options: AppOptions): Promise<FastifyInstance> {
     send({ type: 'start', userMessage: args.userMessage, assistantMessageId, replacedMessageId: args.replacedMessageId });
 
     const previousAnswer = [...args.history].reverse().find((m) => m.role === 'assistant');
-    const decision = decideRoute({
+    const attached = [...args.history].reverse().find((m) => m.role === 'user')?.attachments ?? [];
+    const pictures = attached.filter((a) => a.kind === 'image');
+    const chosen = decideRoute({
       text: args.question,
       mode: args.mode,
       available: args.plan.available,
       previous: previousAnswer ? { tier: previousAnswer.tier, createdAt: previousAnswer.createdAt } : null,
     });
+    // Imagem não é mensagem simples: o Rápido costuma não enxergar, então vai para o Inteligente.
+    const decision =
+      pictures.length > 0 && chosen.tier === 'fast' && args.plan.smart.length > 0
+        ? { tier: 'smart' as const, reason: 'imagem anexada', triage: false }
+        : chosen;
     // No nível rápido, alterna entre as gratuitas: assim nenhuma delas fica parada nem estoura o teto sozinha.
     const plan = decision.tier === 'fast' ? { ...args.plan, fast: rotation.spread(args.plan.fast) } : args.plan;
-    const allTurns = args.history.map((m) => ({ role: m.role, content: m.content }));
+    // O texto dos anexos vai junto com a pergunta; as imagens vão como imagem (ou caminho).
+    const extras: string[] = [];
+    for (const file of attached.filter((a) => a.kind === 'text')) {
+      const row = await store.getAttachment(LOCAL_ACTOR, file.id);
+      const bytes = row ? await uploads.read(row.id, row.ext).catch(() => null) : null;
+      if (!bytes) continue;
+      const body = bytes.toString('utf8');
+      const cut = body.length > MAX_TEXT_IN_PROMPT ? `${body.slice(0, MAX_TEXT_IN_PROMPT)}\n[...cortado: arquivo grande demais]` : body;
+      extras.push(`\n\n\`\`\`\`\` anexo=${file.name}\n${cut}\n\`\`\`\`\``);
+    }
+    const images: TurnImage[] = [];
+    const imagePaths: string[] = [];
+    for (const file of pictures) {
+      const row = await store.getAttachment(LOCAL_ACTOR, file.id);
+      if (!row) continue;
+      const bytes = await uploads.read(row.id, row.ext).catch(() => null);
+      if (!bytes) continue;
+      images.push({ data: new Uint8Array(bytes), mime: row.mime, name: row.name });
+      imagePaths.push(uploads.fileOf(row.id, row.ext));
+    }
+    const lastUser = args.history.map((m) => m.role).lastIndexOf('user');
+    const allTurns = args.history.map((m, i) =>
+      i === lastUser
+        ? { role: m.role, content: `${m.content}${extras.join('')}`.trim() || '(sem texto: veja os anexos)', images }
+        : { role: m.role, content: m.content },
+    );
     // O que o modelo lê. Na revisão da equipe, a última pergunta vira o pedido de revisão.
     let turns = allTurns;
 
@@ -760,10 +849,24 @@ export async function buildApp(options: AppOptions): Promise<FastifyInstance> {
 
     const streamFor = async function* (candidate: Candidate, req: StreamRequest) {
       if (isLocalProvider(candidate.provider)) {
+        // O programa de assinatura não recebe a imagem no texto: recebe o caminho e a abre com a ferramenta de leitura.
+        const local = turns.slice(-HISTORY_LIMIT).map((turn) =>
+          turn.images && turn.images.length > 0
+            ? {
+                role: turn.role,
+                content: `${turn.content}\n\nImagens anexadas nesta mensagem (abra cada uma para ver):\n${imagePaths
+                  .map((path, i) => `- ${turn.images![i]?.name ?? 'imagem'}: ${path}`)
+                  .join('\n')}`,
+              }
+            : { role: turn.role, content: turn.content },
+        );
         for await (const text of fromLocal(candidate.provider, {
           model: candidate.model,
           system: req.system,
-          history: turns.slice(-HISTORY_LIMIT),
+          history: local,
+          // Claude Code abre a imagem com a ferramenta de leitura; Codex recebe o arquivo direto.
+          readDirs: imagePaths.length > 0 ? [uploadsFolder()] : undefined,
+          images: imagePaths.length > 0 ? imagePaths : undefined,
           signal: req.signal,
           // O rápido não lê o projeto: ler arquivos custa tempo, e ele existe para responder na hora.
           projectDir: workspace && candidate.tier !== 'fast' ? workspace.root : undefined,
@@ -1571,20 +1674,25 @@ A sua pasta e a branch \`${project.branch}\` não foram alteradas. ${bring}${mem
     const plan = await currentPlan();
     if (!plan) return reply.code(409).send({ error: 'Nenhuma IA conectada. Abra as configurações e conecte um provedor.' });
 
+    const text = body.data.content;
+    if (!text && body.data.attachmentIds.length === 0) return reply.code(400).send({ error: 'Mensagem vazia.' });
     const userMessage = await store.addMessage(LOCAL_ACTOR, {
       conversationId: conversation.id,
       role: 'user',
-      content: body.data.content,
+      content: text,
     });
+    const files = await store.attachToMessage(LOCAL_ACTOR, userMessage.id, body.data.attachmentIds);
+    userMessage.attachments = files.map(({ id, name, kind, mime, bytes }) => ({ id, name, kind, mime, bytes }));
     // O título vem da primeira mensagem com conteúdo, não de um "oi".
-    if (conversation.title === 'Nova conversa' && !isSmallTalk(body.data.content)) {
-      await store.renameConversation(LOCAL_ACTOR, conversation.id, titleFrom(body.data.content));
+    const title = text || files[0]?.name;
+    if (conversation.title === 'Nova conversa' && title && !isSmallTalk(title)) {
+      await store.renameConversation(LOCAL_ACTOR, conversation.id, titleFrom(title));
     }
     const history = await store.listMessages(LOCAL_ACTOR, conversation.id);
     await respond(request, reply, {
       conversationId: conversation.id,
       history,
-      question: body.data.content,
+      question: text,
       mode: body.data.mode,
       plan,
       userMessage,

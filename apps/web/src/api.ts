@@ -2,6 +2,7 @@ import {
   TOKEN_HEADER,
   type ChatMessage,
   type ChatStreamEvent,
+  type Attachment,
   type Conversation,
   type FolderListing,
   type MemoryMetrics,
@@ -70,6 +71,25 @@ export const api = {
     request<{ branch: string | null; message: string; settings: SettingsSnapshot }>('/api/memory/save', { method: 'POST', body: '{}' }),
   getMetrics: () => request<MemoryMetrics>('/api/metrics'),
   teamLive: () => request<TeamLive>('/api/team/live'),
+  /** Envia o arquivo como bytes crus: sem base64 inchando a memória. */
+  upload: async (file: File): Promise<Attachment> => {
+    const res = await fetch(`/api/uploads?name=${encodeURIComponent(file.name)}`, {
+      method: 'POST',
+      headers: { [TOKEN_HEADER]: token, 'Content-Type': 'application/octet-stream' },
+      body: file,
+    });
+    if (!res.ok) throw new ApiError((await res.json().catch(() => ({}))).error ?? 'Não foi possível anexar o arquivo.', res.status);
+    return res.json() as Promise<Attachment>;
+  },
+  /**
+   * Busca o anexo com o token e devolve um endereço blob: para a tela. Um <img> com
+   * /api/... direto não mandaria o token, e o token não deve ir na URL.
+   */
+  uploadBlobUrl: async (id: string): Promise<string> => {
+    const res = await fetch(`/api/uploads/${id}`, { headers: { [TOKEN_HEADER]: token } });
+    if (!res.ok) throw new ApiError('Não foi possível abrir o anexo.', res.status);
+    return URL.createObjectURL(await res.blob());
+  },
   buildMap: () =>
     request<{ branch: string | null; message: string; settings: SettingsSnapshot }>('/api/memory/map', { method: 'POST', body: '{}' }),
   /** Comando vazio desliga a verificação. */
@@ -78,7 +98,7 @@ export const api = {
 };
 
 export type ChatRequest =
-  | { kind: 'message'; conversationId: string; content: string; mode: RoutingMode }
+  | { kind: 'message'; conversationId: string; content: string; mode: RoutingMode; attachmentIds?: string[] }
   | { kind: 'regenerate'; conversationId: string; mode: RoutingMode };
 
 /** Envia uma mensagem (ou pede outra resposta) e chama `onEvent` para cada evento transmitido pelo servidor. */
@@ -90,7 +110,7 @@ export async function streamChat(
   const base = `/api/conversations/${encodeURIComponent(req.conversationId)}`;
   const [path, body] =
     req.kind === 'message'
-      ? [`${base}/messages`, { content: req.content, mode: req.mode }]
+      ? [`${base}/messages`, { content: req.content, mode: req.mode, attachmentIds: req.attachmentIds ?? [] }]
       : [`${base}/regenerate`, { mode: req.mode }];
   let res: Response;
   try {
