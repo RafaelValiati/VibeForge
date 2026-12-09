@@ -51,7 +51,9 @@ const PROVIDER_DEFAULT: Record<ProviderId, ModelProfile> = {
 
 export function profileFor(provider: ProviderId, model: string): ModelProfile {
   const id = model.toLowerCase();
-  return PROFILE_RULES.find((r) => r.test(provider, id))?.profile ?? PROVIDER_DEFAULT[provider];
+  const profile = PROFILE_RULES.find((r) => r.test(provider, id))?.profile ?? PROVIDER_DEFAULT[provider];
+  // No Groq o que manda é a infraestrutura, não o tamanho do modelo: tudo lá responde muito rápido.
+  return provider === 'groq' ? { ...profile, speed: 5 } : profile;
 }
 
 /** Converte o tempo medido no teste em nota de velocidade (1 a 5). */
@@ -84,6 +86,22 @@ export function qualityOf(member: TeamMember): number {
     quality -= 2 * (s.redone / s.answers) + 2 * (s.failures / Math.max(1, total));
   }
   return quality;
+}
+
+/** Tempo realmente medido no teste rápido, quando existe. Menor é melhor. */
+export function measuredLatency(member: TeamMember): number | null {
+  if (member.localAgent) return null; // ali o teste só mede a detecção do programa
+  const health = member.health;
+  return health?.ok && health.model === member.model ? health.latencyMs : null;
+}
+
+/** Desempata duas IAs com a mesma nota de velocidade usando o tempo medido. */
+function byRealSpeed(a: TeamMember, b: TeamMember): number {
+  const fast = speedOf(b) - speedOf(a);
+  if (fast !== 0) return fast;
+  const [la, lb] = [measuredLatency(a), measuredLatency(b)];
+  if (la !== null && lb !== null && la !== lb) return la - lb;
+  return qualityOf(b) - qualityOf(a);
 }
 
 export function speedOf(member: TeamMember): number {
@@ -129,9 +147,7 @@ export function assembleTeam(members: TeamMember[]): AssembledTeam {
 
   const byQuality = [...generalists].sort((a, b) => qualityOf(b) - qualityOf(a) || speedOf(b) - speedOf(a));
   const smartCandidate = byQuality[0];
-  const free = generalists
-    .filter((m) => !m.paid && !m.localAgent && m.id !== smartCandidate?.id)
-    .sort((a, b) => speedOf(b) - speedOf(a) || qualityOf(b) - qualityOf(a));
+  const free = generalists.filter((m) => !m.paid && !m.localAgent && m.id !== smartCandidate?.id).sort(byRealSpeed);
 
   let smart = smartCandidate ?? null;
   let fast = free[0] ?? null;
@@ -166,6 +182,14 @@ export function assembleTeam(members: TeamMember[]): AssembledTeam {
   if (!fast && smart) notes.push('Sem um modelo rápido, todas as mensagens vão para o inteligente. Conecte uma IA gratuita (Groq ou Gemini) para economizar.');
   if (specialist) notes.push(`${specialist.label} é o especialista em interface: recebe pedidos de telas e componentes.`);
   if (!smart && !fast) notes.push('Conecte pelo menos uma IA para montar o time.');
+
+  // Quem está conectado mas sem papel não está fora: entra quando a titular falha.
+  const assigned = new Set([fast?.id, smart?.id, specialist?.id].filter(Boolean));
+  const reserves = healthy.filter((m) => !assigned.has(m.id) && !m.paid);
+  if (reserves.length > 0) {
+    const names = reserves.map((m) => m.label).join(' e ');
+    notes.push(`${names} ${reserves.length > 1 ? 'ficam' : 'fica'} de reserva: ${reserves.length > 1 ? 'entram' : 'entra'} se a IA principal falhar.`);
+  }
 
   return { routing: { fast: fast?.id ?? null, smart: smart?.id ?? null, frontend: specialist?.id ?? null }, notes };
 }
