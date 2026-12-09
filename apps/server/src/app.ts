@@ -95,8 +95,11 @@ import {
   type ChatMessage,
   type ChatStreamEvent,
   type LocalAgentStatus,
+  type LiveCall,
+  type LiveRole,
   type MemoryMetrics,
   type MemoryView,
+  type TeamLive,
   type ModelCatalog,
   type PieceWeight,
   type TeamPiece,
@@ -128,6 +131,15 @@ Antes de propor algo grande, faça perguntas curtas para entender o objetivo. Se
 /** Versão enxuta para o nível rápido: instrução menor, resposta mais cedo. */
 export const FAST_SYSTEM_PROMPT = `Você é o VibeForge, parceiro de projeto de quem constrói software conversando com IA.
 Responda em português do Brasil, de forma curta e direta.`;
+
+/** Diz a cada IA o papel dela no time, com os nomes de verdade. Curto: vai em toda mensagem. */
+export function rolePrompt(tier: 'fast' | 'smart', team: { fast: string | null; smart: string | null; workers: string[] }): string {
+  if (tier === 'fast') {
+    return `Você é o Rápido do time do VibeForge: responde as mensagens simples na hora.${team.smart ? ` O que for complexo fica com o Inteligente (${team.smart}).` : ''}`;
+  }
+  const workers = team.workers.length > 0 ? ` A equipe que executa pedaços em paralelo: ${team.workers.join(', ')}.` : '';
+  return `Você é o Inteligente do time do VibeForge: planeja, decide e revisa.${team.fast ? ` As mensagens simples ficam com o Rápido (${team.fast}).` : ''}${workers}`;
+}
 
 const HISTORY_LIMIT = 40;
 /** O nível rápido lê só o fim da conversa: menos entrada, primeira palavra mais cedo. */
@@ -222,6 +234,16 @@ export async function buildApp(options: AppOptions): Promise<FastifyInstance> {
   const cooldowns = new CooldownTracker();
   // Reparte as mensagens simples entre as IAs gratuitas, para somar os tetos por minuto.
   const rotation = new Rotation();
+
+  // Quem está trabalhando agora, para o painel ao vivo.
+  const live = new Map<string, LiveCall>();
+  const startLive = (call: Omit<LiveCall, 'id' | 'startedAt'>) => {
+    const id = randomUUID();
+    live.set(id, { ...call, id, startedAt: Date.now() });
+    return () => live.delete(id);
+  };
+  const labelOf = (provider: ProviderId) => PROVIDER_INFO[provider].label;
+  const ROLE_OF_TIER: Record<'fast' | 'smart' | 'frontend', LiveRole> = { fast: 'rapido', smart: 'inteligente', frontend: 'interface' };
 
   app.addHook('onRequest', async (request, reply) => {
     reply.header('X-Content-Type-Options', 'nosniff');
@@ -401,6 +423,25 @@ export async function buildApp(options: AppOptions): Promise<FastifyInstance> {
   }
 
   app.get('/api/settings', async () => settingsSnapshot());
+
+  /** O time agora: rodízio do Rápido (com o próximo da vez) e quem está trabalhando. */
+  app.get('/api/team/live', async () => {
+    const plan = await currentPlan();
+    const fast = plan ? plan.fast.filter((c) => c.tier === 'fast') : [];
+    const order = plan ? rotation.preview(plan.fast).filter((c) => c.tier === 'fast') : [];
+    const view: TeamLive = {
+      fastPool: order.map((c, i) => ({
+        provider: c.provider,
+        label: c.label,
+        model: c.model,
+        next: i === 0,
+        inRotation: !c.paid && !c.local && fast.filter((f) => !f.paid && !f.local).length > 1,
+      })),
+      smart: plan?.smart[0] ? { provider: plan.smart[0].provider, label: plan.smart[0].label, model: plan.smart[0].model } : null,
+      active: [...live.values()].sort((a, b) => a.startedAt - b.startedAt),
+    };
+    return view;
+  });
 
   /** A memória como está na pasta agora, mais o que espera a próxima entrega. */
   app.get('/api/memory', async (_request, reply) => {
@@ -676,6 +717,21 @@ export async function buildApp(options: AppOptions): Promise<FastifyInstance> {
     let piecePromptChars = 0;
 
     const stream = async function* (candidate: Candidate, req: StreamRequest) {
+      const done = startLive({
+        role: ROLE_OF_TIER[candidate.tier],
+        provider: candidate.provider,
+        label: labelOf(candidate.provider),
+        model: candidate.model,
+        what: null,
+      });
+      try {
+        yield* streamFor(candidate, req);
+      } finally {
+        done();
+      }
+    };
+
+    const streamFor = async function* (candidate: Candidate, req: StreamRequest) {
       if (isLocalProvider(candidate.provider)) {
         for await (const text of fromLocal(candidate.provider, {
           model: candidate.model,
@@ -730,10 +786,20 @@ export async function buildApp(options: AppOptions): Promise<FastifyInstance> {
       return step.value;
     };
 
+    const roster = {
+      // O Rápido alterna entre as gratuitas: todas aparecem.
+      fast: (() => {
+        const pool = plan.fast.filter((c) => c.tier === 'fast' && !c.paid && !c.local).map((c) => c.label);
+        if (pool.length > 1) return `${pool.join(' e ')}, alternando`;
+        return pool[0] ?? plan.fast.find((c) => c.tier === 'fast')?.label ?? null;
+      })(),
+      smart: plan.smart[0]?.label ?? null,
+      workers: decision.tier === 'smart' ? (await workersFor(plan)).map((w) => w.label) : [],
+    };
     const base = {
       plan,
-      systemPrompt,
-      fastSystemPrompt: FAST_SYSTEM_PROMPT,
+      systemPrompt: `${systemPrompt}\n\n${rolePrompt('smart', roster)}`,
+      fastSystemPrompt: `${FAST_SYSTEM_PROMPT}\n${rolePrompt('fast', roster)}`,
       signal: abort.signal,
       cooldowns,
       describeError: describeAnyError,
@@ -913,6 +979,21 @@ export async function buildApp(options: AppOptions): Promise<FastifyInstance> {
     model: string,
     prompt: string,
     signal: AbortSignal,
+    options: { projectDir?: string; quick?: boolean; role?: LiveRole; what?: string } = {},
+  ): Promise<string> {
+    const done = startLive({ role: options.role ?? 'executor', provider, label: labelOf(provider), model, what: options.what ?? null });
+    try {
+      return await askWorkerNow(provider, model, prompt, signal, options);
+    } finally {
+      done();
+    }
+  }
+
+  async function askWorkerNow(
+    provider: ProviderId,
+    model: string,
+    prompt: string,
+    signal: AbortSignal,
     options: { projectDir?: string; quick?: boolean } = {},
   ): Promise<string> {
     const history = [{ role: 'user' as const, content: prompt }];
@@ -965,6 +1046,8 @@ export async function buildApp(options: AppOptions): Promise<FastifyInstance> {
         }).text
       : '';
     const text = await askWorker(provider, model, workerPrompt(piece, attached, memory || undefined), signal, {
+      role: 'executor',
+      what: piece.title,
       projectDir: project?.info.root,
       quick: piece.weight === 'leve',
     });
@@ -1031,7 +1114,7 @@ export async function buildApp(options: AppOptions): Promise<FastifyInstance> {
       const prompt = repairPrompt({ command, ok: false, output: result.output, repairs }, files);
       const model = chooseModel({ provider: fixer.provider, models: fixer.models }, 'forte').model;
       try {
-        const text = await askWorker(fixer.provider, model, prompt, signal, { projectDir: bench.dir });
+        const text = await askWorker(fixer.provider, model, prompt, signal, { projectDir: bench.dir, role: 'conserto', what: 'consertando a verificação' });
         const edits = parseFileBlocks(text).files;
         if (edits.length === 0) continue;
         const applied = await bench.apply(edits);
@@ -1209,7 +1292,7 @@ A sua pasta e a branch \`${project.branch}\` não foram alteradas. ${bring}${mem
             model,
             memoryUpdatePrompt({ ...options.facts, memory: serializeMemory(memory) }),
             options.signal,
-            { quick: true },
+            { quick: true, role: 'memoria', what: 'atualizando a memória' },
           );
           const result = applyOps(memory, parseMemoryOps(text), { date: today(), commit: options.commit.slice(0, 7) });
           memory = result.memory;
@@ -1253,7 +1336,7 @@ A sua pasta e a branch \`${project.branch}\` não foram alteradas. ${bring}${mem
   async function describeFolders(worker: Worker, folders: MapFolder[], signal: AbortSignal): Promise<Record<string, string>> {
     const model = chooseModel({ provider: worker.provider, models: worker.models }, 'leve').model;
     try {
-      const text = await askWorker(worker.provider, model, mapPrompt(folders), signal, { quick: true });
+      const text = await askWorker(worker.provider, model, mapPrompt(folders), signal, { quick: true, role: 'memoria', what: 'descrevendo pastas do mapa' });
       await store.recordUsage(LOCAL_ACTOR, { provider: worker.provider, model, tier: 'fast', outcome: 'answered' });
       return parseMapDescriptions(text, folders.map((f) => f.folder));
     } catch {

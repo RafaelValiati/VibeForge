@@ -6,6 +6,7 @@ import type { ChatMessage, RoutingMode } from '@vibeforge/shared';
 import type { StreamingState } from '../App';
 import { Logo, Wordmark } from './Logo';
 import { MalhoAtAnvil, MalhoHead } from './Malho';
+import { TeamLive } from './TeamLive';
 import { TeamPieces } from './TeamPieces';
 import { TierBadge } from './TierBadge';
 
@@ -82,11 +83,13 @@ export function ChatView(props: Props) {
           <Logo size={24} />
           <Wordmark />
         </span>
+        <div className="ml-auto flex items-center gap-1">
+          <TeamLive />
         {!empty && (
           <button
             onClick={props.onTogglePanel}
             aria-pressed={props.panelOpen}
-            className={`ml-auto inline-flex items-center gap-2 rounded-lg px-3 py-1.5 text-sm transition ${
+            className={`inline-flex items-center gap-2 rounded-lg px-3 py-1.5 text-sm transition ${
               props.panelOpen ? 'bg-ink-800 text-ink-100' : 'text-ink-400 hover:bg-ink-850 hover:text-ink-100'
             }`}
           >
@@ -94,6 +97,7 @@ export function ChatView(props: Props) {
             Na bigorna
           </button>
         )}
+        </div>
       </header>
 
       <div className="flex-1 overflow-y-auto">

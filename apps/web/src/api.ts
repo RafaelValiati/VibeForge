@@ -11,6 +11,7 @@ import {
   type RoutingMode,
   type RoutingSettings,
   type SettingsSnapshot,
+  type TeamLive,
 } from '@vibeforge/shared';
 
 const token = document.querySelector<HTMLMetaElement>('meta[name="vibeforge-token"]')?.content ?? '';
@@ -60,6 +61,7 @@ export const api = {
   saveMemory: () =>
     request<{ branch: string | null; message: string; settings: SettingsSnapshot }>('/api/memory/save', { method: 'POST', body: '{}' }),
   getMetrics: () => request<MemoryMetrics>('/api/metrics'),
+  teamLive: () => request<TeamLive>('/api/team/live'),
   buildMap: () =>
     request<{ branch: string | null; message: string; settings: SettingsSnapshot }>('/api/memory/map', { method: 'POST', body: '{}' }),
   /** Comando vazio desliga a verificação. */
