@@ -47,10 +47,10 @@ describe('Store', () => {
   });
 
   it('guarda o roteamento e o nível de cada resposta', async () => {
-    expect(await store.getRouting(LOCAL_ACTOR)).toEqual({ fast: null, smart: null, frontend: null, auto: true });
-    await store.saveRouting(LOCAL_ACTOR, { fast: 'groq', smart: 'claude', frontend: null, auto: true });
-    await store.saveRouting(LOCAL_ACTOR, { fast: 'gemini', smart: 'claude', frontend: 'v0', auto: false });
-    expect(await store.getRouting(LOCAL_ACTOR)).toEqual({ fast: 'gemini', smart: 'claude', frontend: 'v0', auto: false });
+    expect(await store.getRouting(LOCAL_ACTOR)).toEqual({ fast: null, smart: null, frontend: null, auto: true, workers: 3 });
+    await store.saveRouting(LOCAL_ACTOR, { fast: 'groq', smart: 'claude', frontend: null, auto: true, workers: 3 });
+    await store.saveRouting(LOCAL_ACTOR, { fast: 'gemini', smart: 'claude', frontend: 'v0', auto: false, workers: 3 });
+    expect(await store.getRouting(LOCAL_ACTOR)).toEqual({ fast: 'gemini', smart: 'claude', frontend: 'v0', auto: false, workers: 3 });
 
     const conv = await store.createConversation(LOCAL_ACTOR);
     const msg = await store.addMessage(LOCAL_ACTOR, {

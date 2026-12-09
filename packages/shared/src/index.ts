@@ -192,12 +192,15 @@ export interface RoutingSettings {
   frontend: ProviderId | null;
   /** Verdadeiro: o VibeForge remonta o time sozinho quando as IAs mudam. Falso: o usuário escolheu à mão. */
   auto: boolean;
+  /** Quantas IAs executam pedaços ao mesmo tempo. Três é o ponto em que coordenar ainda compensa. */
+  workers: number;
 }
 
 export const routingSettingsSchema = z.object({
   fast: providerIdSchema.nullable(),
   smart: providerIdSchema.nullable(),
   frontend: providerIdSchema.nullable().default(null),
+  workers: z.number().int().min(1).max(4).default(3),
 });
 
 export interface SettingsSnapshot {

@@ -96,6 +96,8 @@ export const routingSettings = sqliteTable(
     frontendProvider: text('frontend_provider'),
     /** Verdadeiro: o time é remontado automaticamente quando as IAs mudam. */
     auto: integer('auto', { mode: 'boolean' }).notNull().default(true),
+    /** Quantas IAs executam pedaços ao mesmo tempo. */
+    workers: integer('workers').notNull().default(3),
     updatedAt: integer('updated_at', { mode: 'number' }).notNull(),
   },
   (t) => [primaryKey({ columns: [t.workspaceId, t.userId] })],

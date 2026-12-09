@@ -66,7 +66,7 @@ export function App() {
   const [messages, setMessages] = useState<ChatMessage[]>([]);
   const [settings, setSettings] = useState<SettingsSnapshot>({
     providers: [],
-    routing: { fast: null, smart: null, frontend: null, auto: true },
+    routing: { fast: null, smart: null, frontend: null, auto: true, workers: 3 },
     teamNotes: [],
   });
   const [streaming, setStreaming] = useState<StreamingState | null>(null);

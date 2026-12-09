@@ -114,7 +114,7 @@ export function speedOf(member: TeamMember): number {
 }
 
 export interface AssembledTeam {
-  routing: Omit<RoutingSettings, 'auto'>;
+  routing: Pick<RoutingSettings, 'fast' | 'smart' | 'frontend'>;
   notes: string[];
 }
 
