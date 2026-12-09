@@ -255,3 +255,28 @@ describe('medida de leitura', () => {
     expect(used).toEqual(['Read', 'Grep']);
   });
 });
+
+describe('mensagens de erro com o motivo real', () => {
+  const fail = async (stderr: string) => {
+    const binary = fakeAgent([], 1, stderr);
+    const error = await run(binary).catch((e: unknown) => e);
+    return describeLocalAgentError(error) ?? '';
+  };
+
+  it('sem login: diz como entrar e mostra o que o Claude Code disse', async () => {
+    const text = await fail('Invalid API key · Please run /login');
+    expect(text).toMatch(/não está logado/);
+    expect(text).toContain('Mensagem do Claude Code: "Invalid API key · Please run /login"');
+  });
+
+  it('modelo fora do plano não é confundido com falta de login nem com programa ausente', async () => {
+    const text = await fail('Error: model "opus" not available on your plan. Upgrade to Max.');
+    expect(text).toMatch(/Esse modelo não está disponível no seu plano/);
+    expect(text).toMatch(/sonnet/);
+  });
+
+  it('erro desconhecido mostra a linha que interessa, sem códigos de cor', async () => {
+    const text = await fail('\u001b[31mcarregando...\u001b[0m\nError: something unexpected happened\n');
+    expect(text).toBe('O Claude Code não conseguiu responder. Mensagem do Claude Code: "Error: something unexpected happened"');
+  });
+});
