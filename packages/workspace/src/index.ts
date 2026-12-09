@@ -1,8 +1,8 @@
 import { spawn } from 'node:child_process';
 import { randomBytes } from 'node:crypto';
 import { lstat, mkdir, readFile, readdir, realpath, rm, stat, symlink, unlink, writeFile } from 'node:fs/promises';
-import { basename, dirname, join, sep } from 'node:path';
-import { platform } from 'node:os';
+import { basename, dirname, join, parse, sep } from 'node:path';
+import { homedir, platform } from 'node:os';
 import { CODE_FILE, MAX_FILE_CHARS, MEMORY_PATH, extractSymbols, normalizeProjectPath, type FileEdit, type FileSymbols } from '@vibeforge/core';
 
 /**
@@ -40,6 +40,180 @@ export function git(cwd: string, args: string[], timeoutMs = 60_000, extraEnv: R
     child.on('error', (error) => resolve({ code: -1, stdout, stderr: String(error) }));
     child.on('close', (code) => resolve({ code: code ?? -1, stdout, stderr }));
   });
+}
+
+export interface FolderEntry {
+  name: string;
+  path: string;
+  /** Já é um repositório git: dá para usar como projeto na hora. */
+  isRepo: boolean;
+  hidden: boolean;
+}
+
+export interface FolderListing {
+  path: string;
+  /** Null na raiz do disco. */
+  parent: string | null;
+  entries: FolderEntry[];
+  /** Atalhos: a pasta pessoal, a área de trabalho, e por aí vai. */
+  shortcuts: Array<{ name: string; path: string }>;
+  /** Por que não deu para abrir a pasta, em linguagem simples. */
+  error: string | null;
+}
+
+const COMMON_FOLDERS = ['Desktop', 'Área de Trabalho', 'Documents', 'Documentos', 'Projects', 'Projetos', 'dev', 'code', 'src', 'repos', 'git'];
+
+/** Atalhos que existem de verdade neste computador. */
+async function shortcutsFor(home: string): Promise<Array<{ name: string; path: string }>> {
+  const found = [{ name: 'Pasta pessoal', path: home }];
+  for (const name of COMMON_FOLDERS) {
+    const path = join(home, name);
+    if ((await stat(path).catch(() => null))?.isDirectory()) found.push({ name, path });
+  }
+  return found;
+}
+
+/**
+ * Lista as subpastas de um caminho, para o usuário escolher o projeto navegando
+ * em vez de digitar. Só pastas: arquivos não aparecem. Nada é alterado.
+ */
+export async function listFolders(path?: string): Promise<FolderListing> {
+  const home = homedir();
+  const shortcuts = await shortcutsFor(home);
+  const target = path?.trim() ? path.trim() : home;
+
+  const info = await stat(target).catch(() => null);
+  if (!info?.isDirectory()) {
+    return { path: target, parent: null, entries: [], shortcuts, error: 'Essa pasta não existe neste computador.' };
+  }
+  let here: string;
+  try {
+    here = await realpath(target);
+  } catch {
+    here = target;
+  }
+  const up = dirname(here);
+  const parent = up === here ? null : up;
+
+  let names: string[];
+  try {
+    names = (await readdir(here, { withFileTypes: true })).filter((e) => e.isDirectory()).map((e) => e.name);
+  } catch {
+    return { path: here, parent, entries: [], shortcuts, error: 'Sem permissão para abrir esta pasta.' };
+  }
+
+  const entries: FolderEntry[] = [];
+  for (const name of names.slice(0, 500)) {
+    if (name === '.git' || name === 'node_modules') continue;
+    const full = join(here, name);
+    entries.push({
+      name,
+      path: full,
+      isRepo: Boolean((await stat(join(full, '.git')).catch(() => null))),
+      hidden: name.startsWith('.'),
+    });
+  }
+  entries.sort((a, b) => Number(a.hidden) - Number(b.hidden) || a.name.localeCompare(b.name, 'pt-BR'));
+  return { path: here, parent, entries, shortcuts, error: null };
+}
+
+/** O que entra no .gitignore, conforme o que existe na pasta. */
+async function gitignoreFor(root: string): Promise<string> {
+  const has = async (name: string) => Boolean(await stat(join(root, name)).catch(() => null));
+  const blocks: string[] = ['# Criado pelo VibeForge. Pode editar à vontade.', '', '.env', '.env.*', '!.env.example', ''];
+  if (await has('package.json')) blocks.push('node_modules/', 'dist/', 'build/', '.next/', '.turbo/', 'coverage/', '*.log', '');
+  if ((await has('pyproject.toml')) || (await has('requirements.txt'))) {
+    blocks.push('__pycache__/', '*.py[cod]', '.venv/', 'venv/', '.pytest_cache/', '');
+  }
+  if (await has('Cargo.toml')) blocks.push('target/', '');
+  if (await has('go.mod')) blocks.push('bin/', '');
+  blocks.push('# Coisas do sistema', '.DS_Store', 'Thumbs.db', '');
+  return blocks.join('\n');
+}
+
+export interface InitResult {
+  root: string;
+  branch: string;
+  /** Arquivos no primeiro commit. */
+  files: number;
+  gitignoreCreated: boolean;
+  /** Preenchido quando o repositório foi criado mas o commit não saiu. */
+  warning: string | null;
+}
+
+/** Arquivos demais no primeiro commit quase sempre é pasta de dependência entrando junto. */
+const MAX_FIRST_COMMIT = 5_000;
+
+/**
+ * Transforma uma pasta comum em repositório git: init, um .gitignore conforme o
+ * projeto (quando ainda não existe) e o primeiro commit. Não mexe em nada que já
+ * esteja lá, e recusa se a pasta já for um repositório.
+ */
+export async function initRepo(path: string, options: { gitignore?: boolean } = {}): Promise<InitResult | { error: string }> {
+  const folder = path.trim();
+  if (!folder) return { error: 'Informe a pasta do projeto.' };
+  const info = await stat(folder).catch(() => null);
+  if (!info?.isDirectory()) return { error: 'Essa pasta não existe neste computador.' };
+  if ((await git(folder, ['--version'])).code !== 0) {
+    return { error: 'O git não foi encontrado. Instale o git e abra o VibeForge de novo.' };
+  }
+
+  const existing = await git(folder, ['rev-parse', '--show-toplevel']);
+  if (existing.code === 0) {
+    const root = existing.stdout.trim();
+    return { error: `Esta pasta já faz parte de um repositório git (${root}). É só escolher ela.` };
+  }
+  if (parse(folder).root === await realpath(folder).catch(() => folder)) {
+    return { error: 'Não dá para criar um repositório na raiz do disco. Escolha a pasta do projeto.' };
+  }
+
+  const started = await git(folder, ['init', '-q', '-b', 'main']);
+  if (started.code !== 0) return { error: `Não foi possível criar o repositório: ${started.stderr.trim()}` };
+  const root = await realpath(folder);
+
+  let gitignoreCreated = false;
+  if (options.gitignore !== false && !(await stat(join(root, '.gitignore')).catch(() => null))) {
+    await writeFile(join(root, '.gitignore'), await gitignoreFor(root), 'utf8');
+    gitignoreCreated = true;
+  }
+
+  const added = await git(root, ['add', '-A'], 180_000);
+  if (added.code !== 0) {
+    return { root, branch: 'main', files: 0, gitignoreCreated, warning: `O git não conseguiu preparar os arquivos: ${added.stderr.trim()}` };
+  }
+  const staged = await git(root, ['diff', '--cached', '--name-only']);
+  const files = staged.stdout.split('\n').filter(Boolean).length;
+  if (files === 0) {
+    return { root, branch: 'main', files: 0, gitignoreCreated, warning: 'A pasta está vazia, então o repositório ficou sem o primeiro commit. Coloque os arquivos e peça de novo.' };
+  }
+  if (files > MAX_FIRST_COMMIT) {
+    await git(root, ['reset', '-q']);
+    return {
+      root,
+      branch: 'main',
+      files: 0,
+      gitignoreCreated,
+      warning: `Seriam ${files.toLocaleString('pt-BR')} arquivos no primeiro commit, o que quase sempre quer dizer que uma pasta de dependências entrou junto. O repositório foi criado, mas sem commit: ajuste o .gitignore e rode "git add -A" e "git commit" quando quiser.`,
+    };
+  }
+
+  const name = (await git(root, ['config', 'user.name'])).stdout.trim();
+  const email = (await git(root, ['config', 'user.email'])).stdout.trim();
+  if (!name || !email) {
+    return {
+      root,
+      branch: 'main',
+      files: 0,
+      gitignoreCreated,
+      warning:
+        'O repositório foi criado, mas o git ainda não sabe quem é você, então o primeiro commit não saiu. No terminal, rode: git config --global user.name "Seu Nome" e git config --global user.email "voce@exemplo.com", e depois peça de novo.',
+    };
+  }
+  const commit = await git(root, ['commit', '--quiet', '--no-verify', '-m', 'Primeiro commit'], 180_000);
+  if (commit.code !== 0) {
+    return { root, branch: 'main', files: 0, gitignoreCreated, warning: `O repositório foi criado, mas o primeiro commit falhou: ${commit.stderr.trim()}` };
+  }
+  return { root, branch: 'main', files, gitignoreCreated, warning: null };
 }
 
 export interface ProjectInfo {

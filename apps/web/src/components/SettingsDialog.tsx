@@ -9,6 +9,7 @@ import {
   type SettingsSnapshot,
 } from '@vibeforge/shared';
 import { api } from '../api';
+import { FolderPicker } from './FolderPicker';
 import { ModelPicker } from './ModelPicker';
 
 interface Props {
@@ -262,6 +263,7 @@ function ProjectSection({ settings, onSaved }: { settings: SettingsSnapshot; onS
   const project = settings.project;
   const [path, setPath] = useState(project?.path ?? '');
   const [busy, setBusy] = useState(false);
+  const [picking, setPicking] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
   const save = async (value: string) => {
@@ -330,11 +332,18 @@ function ProjectSection({ settings, onSaved }: { settings: SettingsSnapshot; onS
         />
         <div className="flex gap-2">
           <button
-            type="submit"
-            disabled={busy || !path.trim()}
-            className="forge-gradient rounded-xl px-4 py-2.5 text-sm font-medium text-ink-950 transition hover:brightness-110 disabled:opacity-50"
+            type="button"
+            onClick={() => setPicking(true)}
+            className="forge-gradient shrink-0 rounded-xl px-4 py-2.5 text-sm font-medium text-ink-950 transition hover:brightness-110"
           >
-            Usar esta pasta
+            Procurar…
+          </button>
+          <button
+            type="submit"
+            disabled={busy || !path.trim() || path.trim() === project?.path}
+            className="rounded-xl border border-ink-700 px-4 py-2.5 text-sm text-ink-300 transition hover:border-ink-600 hover:text-ink-100 disabled:opacity-50"
+          >
+            Usar este caminho
           </button>
           {project && (
             <button
@@ -353,6 +362,8 @@ function ProjectSection({ settings, onSaved }: { settings: SettingsSnapshot; onS
           {error}
         </p>
       )}
+
+      {picking && <FolderPicker onClose={() => setPicking(false)} onSaved={onSaved} />}
 
       {project && !project.error && <CheckSetting key={project.path} project={project} onSaved={onSaved} />}
       {project && !project.error && <MemorySetting project={project} onSaved={onSaved} />}

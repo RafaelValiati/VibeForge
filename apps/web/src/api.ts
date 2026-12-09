@@ -3,6 +3,7 @@ import {
   type ChatMessage,
   type ChatStreamEvent,
   type Conversation,
+  type FolderListing,
   type MemoryMetrics,
   type MemoryView,
   type ProviderId,
@@ -56,6 +57,13 @@ export const api = {
     request<ModelCatalog>(`/api/providers/${id}/models`, { method: 'POST', body: JSON.stringify(apiKey ? { apiKey } : {}) }),
   autoTeam: () => request<SettingsSnapshot>('/api/team/auto', { method: 'POST', body: '{}' }),
   /** Caminho vazio desliga o projeto. */
+  listFolders: (path?: string) =>
+    request<FolderListing>(`/api/folders${path ? `?path=${encodeURIComponent(path)}` : ''}`),
+  initRepo: (path: string) =>
+    request<{ root: string; files: number; gitignoreCreated: boolean; warning: string | null; settings: SettingsSnapshot }>(
+      '/api/project/init',
+      { method: 'POST', body: JSON.stringify({ path }) },
+    ),
   saveProject: (path: string) => request<SettingsSnapshot>('/api/project', { method: 'PUT', body: JSON.stringify({ path }) }),
   getMemory: () => request<MemoryView>('/api/memory'),
   saveMemory: () =>

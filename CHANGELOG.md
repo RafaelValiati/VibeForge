@@ -1,5 +1,11 @@
 # Registro de mudanças
 
+## 0.15.0 — Escolher a pasta navegando, e criar o git nela
+
+- **Procurar…** em Configurações → Projeto: navegue pelo computador e escolha a pasta, sem digitar caminho. As que já são repositório aparecem marcadas.
+- **Criar o git aqui e usar:** pasta comum vira repositório, com `.gitignore` conforme o projeto e o primeiro commit, e já fica como projeto ativo.
+- Se o primeiro commit pegaria mais de 5 mil arquivos, o VibeForge não commita e explica o que ajustar: quase sempre é pasta de dependência entrando junto.
+
 ## 0.14.0 — Cada IA sabe o seu papel, e o time aparece ao vivo
 
 - **Papéis no prompt:** o Inteligente sabe que planeja, decide e revisa, quem é o Rápido e quem executa pedaços; o Rápido sabe que o complexo vai para o Inteligente. Com os nomes de verdade do seu time.

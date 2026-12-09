@@ -53,6 +53,7 @@ let app: FastifyInstance;
 let model: MockLanguageModelV4;
 let models: Record<string, MockLanguageModelV4>;
 let localAgent: LocalAgentAdapter;
+let previousGitConfig: string | undefined;
 let codexAgent: LocalAgentAdapter;
 let codexCalls: Array<{ model: string }>;
 let localCalls: Array<{ model: string; system: string; turns: number }>;
@@ -60,6 +61,10 @@ let catalogCalls: Array<{ provider: string; apiKey: string }>;
 
 beforeEach(async () => {
   dir = mkdtempSync(join(tmpdir(), 'vibeforge-server-'));
+  // Identidade do git só para o teste: o resultado não depende da máquina de quem roda.
+  previousGitConfig = process.env.GIT_CONFIG_GLOBAL;
+  writeFileSync(join(dir, 'gitconfig'), '[user]\n\tname = Rafael\n\temail = r@x\n');
+  process.env.GIT_CONFIG_GLOBAL = join(dir, 'gitconfig');
   store = await Store.open(join(dir, 'state.sqlite'));
   secrets = new MemorySecretStore();
   model = streamingModel(['Oi! ', 'Vamos ', 'construir.']);
@@ -98,6 +103,8 @@ beforeEach(async () => {
 });
 
 afterEach(async () => {
+  if (previousGitConfig === undefined) delete process.env.GIT_CONFIG_GLOBAL;
+  else process.env.GIT_CONFIG_GLOBAL = previousGitConfig;
   await app.close();
   store.close();
   rmSync(dir, { recursive: true, force: true });
@@ -1661,5 +1668,55 @@ describe('cada IA sabe o seu papel, e o time aparece ao vivo', () => {
     await pending;
     const after = (await app.inject({ method: 'GET', url: '/api/team/live', headers: auth })).json();
     expect(after.active).toEqual([]);
+  });
+});
+
+describe('escolher a pasta e criar o git', () => {
+  let base: string;
+  const sh = (cwd: string, ...args: string[]) => execFileSync('git', args, { cwd, encoding: 'utf8' }).trim();
+
+  beforeEach(() => {
+    base = join(dir, 'escolher');
+    mkdirSync(join(base, 'com-git', 'src'), { recursive: true });
+    mkdirSync(join(base, 'sem-git', 'src'), { recursive: true });
+    writeFileSync(join(base, 'sem-git', 'src', 'app.ts'), 'export const app = 1;\n');
+    writeFileSync(join(base, 'sem-git', 'package.json'), '{"name":"meu"}');
+    sh(join(base, 'com-git'), 'init', '-q', '-b', 'main');
+    writeFileSync(join(base, 'com-git', 'a.txt'), 'a');
+    sh(join(base, 'com-git'), 'add', '-A');
+    sh(join(base, 'com-git'), 'commit', '-q', '-m', 'i');
+  });
+
+  const folders = async (path?: string) =>
+    (await app.inject({ method: 'GET', url: `/api/folders${path ? `?path=${encodeURIComponent(path)}` : ''}`, headers: auth })).json();
+
+  it('lista as subpastas e marca quais já são repositório', async () => {
+    const listing = await folders(base);
+    expect(listing.entries.map((e: { name: string; isRepo: boolean }) => [e.name, e.isRepo])).toEqual([
+      ['com-git', true],
+      ['sem-git', false],
+    ]);
+    expect(listing.isRepo).toBe(false);
+    expect(listing.parent).toBe(dir);
+  });
+
+  it('dentro de um repositório, diz que dá para usar a pasta', async () => {
+    expect((await folders(join(base, 'com-git'))).isRepo).toBe(true);
+  });
+
+  it('cria o git na pasta e já deixa ela como projeto ativo', async () => {
+    const res = await app.inject({ method: 'POST', url: '/api/project/init', headers: auth, payload: { path: join(base, 'sem-git') } });
+    expect(res.statusCode).toBe(200);
+    const body = res.json();
+    expect(body).toMatchObject({ files: 3, gitignoreCreated: true, warning: null });
+    expect(body.settings.project).toMatchObject({ name: 'sem-git', branch: 'main', error: null });
+    expect(sh(join(base, 'sem-git'), 'log', '--format=%s', '-1')).toBe('Primeiro commit');
+    expect(readFileSync(join(base, 'sem-git', '.gitignore'), 'utf8')).toContain('node_modules/');
+  });
+
+  it('pasta que já é repositório não é recriada', async () => {
+    const res = await app.inject({ method: 'POST', url: '/api/project/init', headers: auth, payload: { path: join(base, 'com-git') } });
+    expect(res.statusCode).toBe(400);
+    expect(res.json().error).toMatch(/já faz parte de um repositório/);
   });
 });

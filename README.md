@@ -74,7 +74,7 @@ Se um dia este app for distribuído a outras pessoas, essas quatro primeiras reg
 
 ## Equipe no seu projeto
 
-Em **Configurações → Projeto**, escolha a pasta de um repositório git. A partir daí:
+Em **Configurações → Projeto**, clique em **Procurar…** e navegue até a pasta do projeto. Se ela ainda não for um repositório git, o botão **Criar o git aqui e usar** faz o `git init`, escreve um `.gitignore` conforme o seu projeto (protegendo `.env` e pastas de dependência) e faz o primeiro commit. A partir daí:
 
 - O Inteligente lê o projeto (só lê) antes de responder ou de dividir um trabalho.
 - Quando ele divide, cada executor recebe os arquivos de que precisa e devolve os arquivos completos que criou ou alterou. **As IAs nunca gravam direto:** o VibeForge confere cada caminho e grava ele mesmo.
