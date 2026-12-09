@@ -5,6 +5,7 @@ import { dirname, join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import {
   Workbench,
+  safeCheckCommand,
   applyDelivery,
   cloneProject,
   createEmptyProject,
@@ -711,5 +712,73 @@ describe('aplicar, desfazer e descartar uma entrega', () => {
     expect(byPath['README.md']).toMatchObject({ status: 'apagado', removed: 1 });
     expect(byPath['src/app.ts']!.patch).toContain('+export const app = 2;');
     expect(byPath['src/app.ts']!.patch.startsWith('@@')).toBe(true);
+  });
+});
+
+describe('checagens antes de gravar', () => {
+  const open = () => Workbench.open({ root: repo, base: sh(repo, 'rev-parse', 'HEAD'), branchHint: 'checagens', worktreesDir: join(dir, 'wt') });
+  const big = Array.from({ length: 120 }, (_, i) => `export const v${i} = ${i};`).join('\n') + '\n';
+
+  beforeEach(() => {
+    writeFileSync(join(repo, 'src', 'grande.ts'), big);
+    sh(repo, 'add', '-A');
+    sh(repo, 'commit', '-q', '-m', 'grande');
+  });
+
+  it('aplica trocas no arquivo da cópia e recusa trecho que não existe', async () => {
+    const bench = await open();
+    try {
+      const result = await bench.apply([
+        { path: 'src/grande.ts', content: '', replacements: [{ search: 'export const v7 = 7;', replace: 'export const v7 = 70;' }] },
+        { path: 'src/app.ts', content: '', replacements: [{ search: 'não existe', replace: 'x' }] },
+      ]);
+      expect(result.written).toEqual(['src/grande.ts']);
+      expect(result.refused).toEqual([expect.stringMatching(/^src\/app\.ts: trecho não encontrado/)]);
+      const diff = await bench.diff();
+      expect(diff).toContain('+export const v7 = 70;');
+      expect(diff).toContain('-export const v7 = 7;');
+    } finally {
+      await bench.close();
+    }
+  });
+
+  it('arquivo grande que volta pela metade é recusado, a não ser que o pedido mande remover', async () => {
+    const half = big.split('\n').slice(0, 40).join('\n');
+    const bench = await open();
+    try {
+      expect((await bench.apply([{ path: 'src/grande.ts', content: half }])).refused).toEqual([expect.stringMatching(/encolheu de 121 para 40 linhas/)]);
+      expect((await bench.apply([{ path: 'src/grande.ts', content: half, allowShrink: true }])).written).toEqual(['src/grande.ts']);
+    } finally {
+      await bench.close();
+    }
+  });
+
+  it('reabre uma entrega para consertar, sem apagar a branch no fim', async () => {
+    const head = sh(repo, 'rev-parse', 'HEAD');
+    const done = (await deliverToBranch({ root: repo, base: head, files: [{ path: 'a.txt', content: 'a\n' }], message: 'm', branchHint: 'x', worktreesDir: join(dir, 'wt') }))!;
+    const bench = await Workbench.resume({ root: repo, branch: done.branch, base: head, worktreesDir: join(dir, 'wt') });
+    try {
+      await bench.apply([{ path: 'a.txt', content: 'consertado\n' }]);
+      expect(await bench.commitMore('conserto')).toBeTruthy();
+    } finally {
+      await bench.close();
+    }
+    expect(sh(repo, 'show', `${done.branch}:a.txt`)).toBe('consertado');
+  });
+});
+
+describe('safeCheckCommand', () => {
+  it('liga sozinho só o que checa tipos sem executar o projeto', async () => {
+    writeFileSync(join(repo, 'package.json'), JSON.stringify({ scripts: { check: 'tsc --noEmit -p .', test: 'vitest run' } }));
+    expect(await safeCheckCommand(repo)).toBe('npm run check');
+    writeFileSync(join(repo, 'package.json'), JSON.stringify({ scripts: { check: 'node scripts/qualquer.js && tsc' } }));
+    expect(await safeCheckCommand(repo)).toBeNull();
+    writeFileSync(join(repo, 'pnpm-lock.yaml'), '');
+    writeFileSync(join(repo, 'package.json'), JSON.stringify({ scripts: { typecheck: 'vue-tsc --noEmit' } }));
+    expect(await safeCheckCommand(repo)).toBe('pnpm run typecheck');
+  });
+
+  it('sem package.json nem go.mod, nada', async () => {
+    expect(await safeCheckCommand(repo)).toBeNull();
   });
 });

@@ -1,5 +1,18 @@
 # Registro de mudanças
 
+## 0.18.0 — A esteira: o Claude opera a equipe gastando menos
+
+- **Correção:** resposta de executor cortada no meio virava arquivo pela metade (foi o `App.tsx` do MnemoWorld). Agora bloco que não fecha é jogado fora e outro executor refaz o pedaço.
+- **Trocas em vez do arquivo inteiro** em arquivo grande que já existe ("procure este trecho, troque por este"), aplicadas pelo VibeForge. Trocas de pedaços diferentes no mesmo arquivo somam.
+- **Checagens sem IA** antes de qualquer revisão: bloco cortado, troca que não acha o trecho (ou acha duas vezes), arquivo que encolhe pela metade sem o pedido mandar remover. Recusa faz outro executor refazer.
+- **Plano com contrato e critério de pronto**, enviados a todos os executores. Pedaço forte vai para a assinatura forte.
+- **Escada de conserto:** grátis, grátis, assinatura forte, e só então o Claude.
+- **Revisão pelo diff**, não pelas respostas inteiras, com até 2 voltas de "refaz este pedaço" para a equipe.
+- **Consertar** em cada entrega: o Claude devolve trocas, que entram como mais um commit.
+- **Verificação automática segura** (só tipos, sem executar o projeto) quando não há comando escolhido.
+- **Aplicar sozinho**, por projeto, só com a verificação passando e nada recusado.
+- **Entrega incompleta** marcada, e quantas chamadas do Claude cada entrega usou.
+
 ## 0.17.0 — Projetos
 
 - **O VibeForge agora é organizado por projeto.** Cada um tem as suas sessões, a sua memória, o seu mapa, a sua verificação, a sua conta de economia e o histórico do que a equipe entregou. A sessão leva o projeto junto: abriu, o Claude já trabalha nele.

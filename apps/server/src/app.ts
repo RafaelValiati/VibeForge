@@ -21,6 +21,15 @@ import {
   mergeTeamFiles,
   parseFileBlocks,
   repairPrompt,
+  ASKS_REMOVAL,
+  MAX_PIECES,
+  MAX_REDO_ROUNDS,
+  applyReplacements,
+  fixPrompt,
+  proseOf,
+  redoInstructions,
+  shrinkProblem,
+  type AttachedFile,
   MEMORY_PATH,
   SMART_MEMORY_BUDGET,
   WORKER_MEMORY_BUDGET,
@@ -94,6 +103,7 @@ import {
   importStartSchema,
   moveConversationSchema,
   updateProjectSchema,
+  fixOperationSchema,
   providerSettingsSchema,
   regenerateSchema,
   routingSettingsSchema,
@@ -154,6 +164,7 @@ import {
   projectSymbols,
   snapshotWorkingTree,
   suggestCheckCommand,
+  safeCheckCommand,
   type ProjectInfo,
 } from '@vibeforge/workspace';
 import { MAX_IMAGE_BYTES, MAX_PER_MESSAGE, MAX_TEXT_BYTES, MAX_TEXT_IN_PROMPT, UploadStore, safeName, sniff } from './uploads.js';
@@ -451,7 +462,7 @@ export async function buildApp(options: AppOptions): Promise<FastifyInstance> {
   async function projectStatus(project: Project, info: ProjectInfo | { error: string }): Promise<ProjectStatus> {
     const checkCommand = project.checkCommand;
     if ('error' in info) {
-      return { path: project.path, name: null, branch: null, head: null, uncommitted: 0, error: info.error, checkCommand, suggestedCheck: null, memory: null };
+      return { path: project.path, name: null, branch: null, head: null, uncommitted: 0, error: info.error, checkCommand, suggestedCheck: null, autoCheckCommand: null, memory: null };
     }
     const memoryText = await readMemoryFile(info.root);
     const pending = await store.listPendingMemory(LOCAL_ACTOR, info.root);
@@ -473,7 +484,19 @@ export async function buildApp(options: AppOptions): Promise<FastifyInstance> {
       error: null,
       checkCommand,
       suggestedCheck: await suggestCheckCommand(info.root),
+      autoCheckCommand: project.autoCheck ? await safeCheckCommand(info.root) : null,
     };
+  }
+
+  /**
+   * O comando que confere o trabalho da equipe: o que a pessoa escolheu, ou, sem escolha,
+   * uma checagem só de tipos que não executa o código do projeto (se a pessoa não desligou).
+   */
+  async function checkCommandFor(projectId: string | null, root: string): Promise<string | null> {
+    if (!projectId) return null;
+    const project = await store.getProject(LOCAL_ACTOR, projectId);
+    if (!project) return null;
+    return project.checkCommand ?? (project.autoCheck ? await safeCheckCommand(root) : null);
   }
 
   async function projectOverview(id: string): Promise<ProjectOverview | null> {
@@ -545,6 +568,7 @@ export async function buildApp(options: AppOptions): Promise<FastifyInstance> {
     status: row.status,
     target: row.target,
     note: row.note,
+    smartCalls: row.smartCalls,
     createdAt: row.createdAt,
     updatedAt: row.updatedAt,
   });
@@ -690,6 +714,8 @@ export async function buildApp(options: AppOptions): Promise<FastifyInstance> {
     await store.updateProject(LOCAL_ACTOR, request.params.id, {
       name: body.data.name,
       checkCommand: body.data.checkCommand === undefined ? undefined : body.data.checkCommand || null,
+      autoCheck: body.data.autoCheck,
+      autoApply: body.data.autoApply,
     });
     return projectOverview(request.params.id);
   });
@@ -841,6 +867,60 @@ export async function buildApp(options: AppOptions): Promise<FastifyInstance> {
     if ('error' in result) return reply.code(409).send({ error: result.error });
     await store.updateOperation(LOCAL_ACTOR, op.id, { status: 'desfeita', revertCommit: result.revertCommit, note: 'Desfeita: um commit inverteu a aplicação.' });
     return opResult(found.project.id, op.id);
+  });
+
+  /**
+   * Consertar: o Inteligente lê o que a entrega muda (e o erro da verificação, e o que a
+   * pessoa disse), devolve trocas, e o forge aplica como mais um commit na mesma branch.
+   */
+  app.post<{ Params: { id: string; op: string } }>('/api/projects/:id/operations/:op/fix', async (request, reply) => {
+    const body = fixOperationSchema.safeParse(request.body ?? {});
+    if (!body.success) return reply.code(400).send({ error: 'Dados inválidos.' });
+    const found = await operationOf(request.params.id, request.params.op, reply);
+    if (!found) return;
+    const { op, info, project } = found;
+    if (op.status !== 'aguardando' || !op.branch) return reply.code(409).send({ error: 'Só dá para consertar uma entrega que ainda espera você.' });
+    const plan = await currentPlan();
+    const fixer = plan?.smart[0];
+    if (!fixer) return reply.code(409).send({ error: 'Conecte o Inteligente (o Claude) para consertar entregas.' });
+    const tip = await branchTip(info.root, op.branch);
+    if (!tip) return reply.code(409).send({ error: 'A branch dessa entrega não existe mais.' });
+    const base = op.base ?? (await mergeBase(info.root, tip));
+    if (!base) return reply.code(409).send({ error: 'Não achei de onde essa entrega partiu.' });
+
+    const bench = await Workbench.resume({ root: info.root, branch: op.branch, base, worktreesDir: worktreesDir() });
+    try {
+      const command = await checkCommandFor(project.id, info.root);
+      const before = command ? await bench.check(command) : null;
+      const check: CheckSummary | null = before ? { command: command!, ok: before.ok, output: before.output, repairs: 0 } : null;
+      const text = await askWorker(
+        fixer.provider,
+        fixer.model,
+        fixPrompt({ title: op.title, diff: await bench.diff(), check, note: body.data.note ?? null }),
+        new AbortController().signal,
+        { projectDir: info.root, role: 'conserto', what: 'consertando uma entrega' },
+      );
+      const parsed = parseFileBlocks(text);
+      const applied = await bench.apply(parsed.files);
+      const refused = [...parsed.rejected, ...applied.refused];
+      const sha = await bench.commitMore(`VibeForge: conserto de "${op.title}"`);
+      const after = command && sha ? await bench.check(command) : before;
+      const said = proseOf(text, 240);
+      await store.updateOperation(LOCAL_ACTOR, op.id, {
+        tip: sha ?? tip,
+        files: sha ? (await bench.changed()).length : op.files,
+        check: after ? (after.ok ? 'passou' : 'falhou') : op.check,
+        smartCalls: op.smartCalls + 1,
+        note: sha
+          ? `Consertada por ${fixer.label}${refused.length > 0 ? `, com ${refused.length} recusa(s): ${refused.join('; ')}` : ''}.${said ? ` ${said}` : ''}`
+          : `${fixer.label} não mudou nada${refused.length > 0 ? ` (recusado: ${refused.join('; ')})` : ''}.${said ? ` ${said}` : ''}`,
+      });
+      return opResult(project.id, op.id);
+    } catch (error) {
+      return reply.code(500).send({ error: `Não foi possível consertar: ${error instanceof Error ? error.message : String(error)}` });
+    } finally {
+      await bench.close();
+    }
   });
 
   /** Joga fora uma entrega que o usuário não quer: apaga a branch. */
@@ -1279,6 +1359,8 @@ export async function buildApp(options: AppOptions): Promise<FastifyInstance> {
       let result = await drive(runRoutedChat({ ...base, decision, division: async () => (await loadSmart()).division }));
       let routeReason = result.reason;
       let delivery = '';
+      // Cada chamada ao Inteligente conta: é a cota que a esteira existe para poupar.
+      let smartCalls = result.candidate.tier === 'smart' ? 1 : 0;
 
       if (result.division !== undefined) {
         const pieces = parseDivision(result.division);
@@ -1288,16 +1370,16 @@ export async function buildApp(options: AppOptions): Promise<FastifyInstance> {
             message: 'O orquestrador tentou dividir o trabalho, mas o plano veio incompleto. Ele mesmo vai responder.',
           });
           result = await drive(runRoutedChat({ ...base, decision }));
+          smartCalls += 1;
           routeReason = result.reason;
         } else {
           const ctx = await loadSmart();
           const start = ctx.workspace ? await startingPoint(ctx.workspace, send) : null;
-          const run = ctx.workspace && start ? { info: ctx.workspace, base: start.base, memory: ctx.memory } : null;
-          const results = await runTeam(pieces, ctx.team, send, abort.signal, run);
+          const run: TeamRun | null = ctx.workspace && start ? { info: ctx.workspace, base: start.base, memory: ctx.memory } : null;
+          let results = await runTeam(pieces, ctx.team, send, abort.signal, run);
           pieceCount = pieces.length;
           piecePromptChars = Math.round(pieces.reduce((sum, p) => sum + p.prompt.length, 0) / pieces.length);
-          const finished = results.filter((r) => r.output).length;
-          const merged = run ? mergeTeamFiles(results) : null;
+          let merged = run ? mergeTeamFiles(results) : null;
 
           // Modo projeto: a equipe grava numa cópia separada, que fica aberta até a entrega.
           let bench: Workbench | null = null;
@@ -1305,7 +1387,13 @@ export async function buildApp(options: AppOptions): Promise<FastifyInstance> {
             let check: CheckSummary | null = null;
             const refused: string[] = [];
             const deleted = new Set<string>();
-            const command = run && args.projectId ? ((await store.getProject(LOCAL_ACTOR, args.projectId))?.checkCommand ?? null) : null;
+            const command = run ? await checkCommandFor(args.projectId, run.info.root) : null;
+            const applyToBench = async (files: FileEdit[]) => {
+              const applied = await bench!.apply(files);
+              refused.push(...applied.refused);
+              applied.deleted.forEach((d) => deleted.add(d));
+              applied.written.forEach((w) => deleted.delete(w));
+            };
             if (run && merged) {
               bench = await Workbench.open({
                 root: run.info.root,
@@ -1313,35 +1401,76 @@ export async function buildApp(options: AppOptions): Promise<FastifyInstance> {
                 branchHint: args.question.split('\n')[0]!.slice(0, 60),
                 worktreesDir: worktreesDir(),
               });
-              const applied = await bench.apply(merged.files);
-              refused.push(...applied.refused);
-              applied.deleted.forEach((d) => deleted.add(d));
+              await applyToBench(merged.files);
+              if (refused.length > 0) send({ type: 'notice', message: `As checagens recusaram: ${refused.join('; ')}.` });
               if (command && (await bench.changed()).length > 0) {
                 check = await verifyAndRepair(bench, command, ctx.team, send, abort.signal, deleted);
               }
             }
 
-            turns = [
-              ...allTurns.slice(0, -1),
-              {
-                role: 'user',
-                content: reviewRequest(args.question, results, merged ? { conflicts: merged.conflicts, check } : undefined),
-              },
-            ];
-            result = await drive(
-              runRoutedChat({
-                ...base,
-                decision: {
-                  tier: 'smart',
-                  reason: `revisando o trabalho da equipe (${finished} de ${pieces.length} pedaços prontos)`,
-                  triage: false,
+            // Revisão. Ela pode devolver pedaços com a crítica, até MAX_REDO_ROUNDS voltas.
+            for (let round = 0; ; round += 1) {
+              const finished = results.filter((r) => r.output).length;
+              const diff = bench ? await bench.diff() : undefined;
+              turns = [
+                ...allTurns.slice(0, -1),
+                {
+                  role: 'user',
+                  content: reviewRequest(args.question, results, merged ? { conflicts: merged.conflicts, check, diff, refused } : undefined),
                 },
-              }),
-            );
+              ];
+              const canRedo = bench !== null && run !== null && round < MAX_REDO_ROUNDS && ctx.team.length > 0;
+              result = await drive(
+                runRoutedChat({
+                  ...base,
+                  decision: {
+                    tier: 'smart',
+                    reason:
+                      round === 0
+                        ? `revisando o trabalho da equipe (${finished} de ${results.length} pedaços prontos)`
+                        : `revisando de novo, depois da volta ${round}`,
+                    triage: false,
+                  },
+                  division: canRedo ? redoInstructions(round) : undefined,
+                }),
+              );
+              smartCalls += 1;
+              if (result.division === undefined) break;
+
+              const again = parseDivision(result.division, MAX_PIECES, 1);
+              if (!again || !bench || !run) {
+                // Plano de volta quebrado: ele mesmo fecha a revisão.
+                result = await drive(runRoutedChat({ ...base, decision: { tier: 'smart', reason: 'revisando o trabalho da equipe', triage: false } }));
+                smartCalls += 1;
+                break;
+              }
+              send({
+                type: 'notice',
+                message: `A revisão mandou ${again.length} ${again.length === 1 ? 'pedaço' : 'pedaços'} de volta para a equipe, com a crítica (volta ${round + 1} de ${MAX_REDO_ROUNDS}).`,
+              });
+              const contract = pieces[0]?.contract ?? null;
+              const redo = await runTeam(
+                again.map((p) => ({ ...p, id: `v${round + 1}${p.id}`, contract: p.contract ?? contract })),
+                ctx.team,
+                send,
+                abort.signal,
+                // Na volta, os executores leem a cópia como está agora, com o que a equipe já fez.
+                { ...run, read: (paths) => bench!.read(paths) },
+              );
+              const redoMerged = mergeTeamFiles(redo);
+              await applyToBench(redoMerged.files);
+              const redone = new Set(again.map((p) => p.title));
+              results = [...results.filter((r) => !redone.has(r.piece.title)), ...redo];
+              merged = { files: redoMerged.files, conflicts: redoMerged.conflicts };
+              if (command && (await bench.changed()).length > 0) {
+                check = await verifyAndRepair(bench, command, ctx.team, send, abort.signal, deleted);
+              }
+            }
             routeReason = `a equipe dividiu em ${pieces.length} pedaços; o orquestrador revisou`;
 
             if (bench && run && start) {
-              delivery = await finishDelivery({
+              const smartFixer = plan.smart[0] ?? null;
+              const finished = await finishDelivery({
                 projectId: args.projectId!,
                 conversationId: args.conversationId,
                 bench,
@@ -1359,7 +1488,11 @@ export async function buildApp(options: AppOptions): Promise<FastifyInstance> {
                 refused,
                 deleted,
                 send,
+                smartFixer,
+                smartCalls,
               });
+              delivery = finished.text;
+              smartCalls = finished.smartCalls;
             }
           } finally {
             await bench?.close();
@@ -1494,16 +1627,26 @@ export async function buildApp(options: AppOptions): Promise<FastifyInstance> {
     return text.trim();
   }
 
+  /** Recusa das checagens sem IA: a mensagem é nossa e vai para a tela como está. */
+  class CheckRefusal extends Error {}
+
+  /** Onde a equipe trabalha e como lê os arquivos (do ponto de partida, ou da cópia, nas voltas da revisão). */
+  interface TeamRun {
+    info: ProjectInfo;
+    base: string;
+    memory: MemoryContext | null;
+    read?: (paths: string[]) => Promise<AttachedFile[]>;
+  }
+
   async function runWorker(
     provider: ProviderId,
     model: string,
     piece: DivisionPiece,
     signal: AbortSignal,
-    project: { info: ProjectInfo; base: string; memory: MemoryContext | null } | null,
+    project: TeamRun | null,
   ): Promise<{ output: string; files?: FileEdit[] }> {
-    const attached = project
-      ? await readAtBase(project.info.root, project.base, [...new Set([...piece.reads, ...piece.writes])])
-      : undefined;
+    const readFiles = project ? (project.read ?? ((paths: string[]) => readAtBase(project.info.root, project.base, paths))) : null;
+    const attached = readFiles ? await readFiles([...new Set([...piece.reads, ...piece.writes])]) : undefined;
     const memory = project?.memory
       ? selectMemory(project.memory.memory, {
           query: `${piece.title} ${piece.prompt}`,
@@ -1519,11 +1662,29 @@ export async function buildApp(options: AppOptions): Promise<FastifyInstance> {
       projectDir: project?.info.root,
       quick: piece.weight === 'leve',
     });
-    if (!project) return { output: text };
+    if (!project || !readFiles) return { output: text };
 
-    const { files } = parseFileBlocks(text);
+    // Checagens sem IA. Qualquer falha aqui faz outro executor tentar o mesmo pedaço.
+    const { files, rejected } = parseFileBlocks(text);
+    const broken = rejected.filter((r) => /cortado|mal formada/.test(r));
+    if (broken.length > 0) throw new CheckRefusal(`resposta com problema: ${broken.join('; ')}`);
     // Pedaço que devia escrever e não escreveu nada falhou: outra IA tenta.
-    if (files.length === 0 && piece.writes.length > 0) throw new Error('não devolveu nenhum arquivo');
+    if (files.length === 0 && piece.writes.length > 0) throw new CheckRefusal('não devolveu nenhum arquivo');
+    const allowShrink = ASKS_REMOVAL.test(`${piece.title} ${piece.prompt}`);
+    const known = new Map((attached ?? []).map((f) => [f.path, f.content]));
+    for (const file of files) {
+      if (file.delete) continue;
+      const current = known.has(file.path) ? known.get(file.path)! : ((await readFiles([file.path]))[0]?.content ?? null);
+      if (file.replacements) {
+        if (current === null) throw new CheckRefusal(`${file.path}: troca num arquivo que não existe`);
+        const result = applyReplacements(current, file.replacements);
+        if ('error' in result) throw new CheckRefusal(`${file.path}: ${result.error}`);
+      } else if (current !== null && !allowShrink) {
+        const shrink = shrinkProblem(current, file.content);
+        if (shrink) throw new CheckRefusal(`${file.path}: ${shrink}`);
+      }
+      if (allowShrink) file.allowShrink = true;
+    }
     return { output: text.trim(), files };
   }
 
@@ -1554,11 +1715,21 @@ export async function buildApp(options: AppOptions): Promise<FastifyInstance> {
     }
   }
 
-  const MAX_REPAIRS = 2;
+  /**
+   * Quem conserta, do mais barato para o mais caro: até duas IAs grátis e depois a
+   * assinatura que não é o orquestrador (o GPT, quando o Claude orquestra). O Claude
+   * só entra depois, na revisão, já com o erro na mão.
+   */
+  function repairLadder(team: Worker[]): Worker[] {
+    const free = team.filter((w) => !w.local);
+    const strong = team.filter((w) => w.local);
+    const cheap = free.length === 1 ? [free[0]!, free[0]!] : free.slice(0, 2);
+    return [...cheap, ...strong.slice(0, 1)];
+  }
 
   /**
-   * Roda a verificação e, se falhar, deixa a equipe gratuita tentar consertar antes
-   * de o orquestrador gastar cota revisando código quebrado.
+   * Roda a verificação e, se falhar, sobe a escada de conserto antes de o orquestrador
+   * gastar cota revisando código quebrado.
    */
   async function verifyAndRepair(
     bench: Workbench,
@@ -1571,12 +1742,13 @@ export async function buildApp(options: AppOptions): Promise<FastifyInstance> {
     send({ type: 'notice', message: `Rodando a verificação: ${command}` });
     let result = await bench.check(command);
     let repairs = 0;
-    while (!result.ok && repairs < MAX_REPAIRS && team.length > 0 && !signal.aborted) {
-      const fixer = team[repairs % team.length]!;
+    const ladder = repairLadder(team);
+    while (!result.ok && repairs < ladder.length && !signal.aborted) {
+      const fixer = ladder[repairs]!;
       repairs += 1;
       send({
         type: 'notice',
-        message: `${result.timedOut ? 'A verificação passou do tempo' : 'A verificação falhou'}. ${fixer.label} está consertando (${repairs} de ${MAX_REPAIRS}).`,
+        message: `${result.timedOut ? 'A verificação passou do tempo' : 'A verificação falhou'}. ${fixer.label} está consertando (${repairs} de ${ladder.length}).`,
       });
       const files = await bench.read(await bench.changed());
       const prompt = repairPrompt({ command, ok: false, output: result.output, repairs }, files);
@@ -1584,11 +1756,12 @@ export async function buildApp(options: AppOptions): Promise<FastifyInstance> {
       try {
         const text = await askWorker(fixer.provider, model, prompt, signal, { projectDir: bench.dir, role: 'conserto', what: 'consertando a verificação' });
         const edits = parseFileBlocks(text).files;
+        await store.recordUsage(LOCAL_ACTOR, { provider: fixer.provider, model, tier: 'fast', outcome: 'answered' });
         if (edits.length === 0) continue;
         const applied = await bench.apply(edits);
         applied.deleted.forEach((d) => deleted.add(d));
         applied.written.forEach((w) => deleted.delete(w));
-        await store.recordUsage(LOCAL_ACTOR, { provider: fixer.provider, model, tier: 'fast', outcome: 'answered' });
+        if (applied.written.length === 0 && applied.deleted.length === 0) continue;
       } catch {
         await store.recordUsage(LOCAL_ACTOR, { provider: fixer.provider, model, tier: 'fast', outcome: 'failed' });
         continue;
@@ -1602,7 +1775,7 @@ export async function buildApp(options: AppOptions): Promise<FastifyInstance> {
         ? repairs > 0
           ? `A verificação passou depois de ${repairs} ${repairs === 1 ? 'conserto' : 'consertos'} da equipe.`
           : 'A verificação passou.'
-        : 'A verificação ainda falha. O orquestrador vai tentar consertar na revisão.',
+        : 'A verificação ainda falha. O orquestrador vai consertar na revisão.',
     });
     return { command, ok: result.ok, output: result.output, repairs };
   }
@@ -1629,9 +1802,13 @@ export async function buildApp(options: AppOptions): Promise<FastifyInstance> {
     refused: string[];
     deleted: Set<string>;
     send: (event: ChatStreamEvent) => void;
-  }): Promise<string> {
+    /** O Inteligente, para um último conserto se a verificação ainda falhar depois da revisão. */
+    smartFixer: Candidate | null;
+    smartCalls: number;
+  }): Promise<{ text: string; smartCalls: number }> {
     const { bench, project } = options;
     let check = options.check;
+    let smartCalls = options.smartCalls;
     try {
       const fixes = parseFileBlocks(options.reviewText).files;
       if (fixes.length > 0) {
@@ -1647,6 +1824,32 @@ export async function buildApp(options: AppOptions): Promise<FastifyInstance> {
         }
       }
 
+      // Último degrau da escada: ainda falha, o Inteligente conserta direto, só com o erro e os arquivos.
+      if (check && !check.ok && options.smartFixer && !options.signal.aborted) {
+        const fixer = options.smartFixer;
+        options.send({ type: 'notice', message: `A verificação ainda falha. ${fixer.label} está consertando direto.` });
+        try {
+          const files = await bench.read(await bench.changed());
+          const text = await askWorker(fixer.provider, fixer.model, repairPrompt({ ...check, ok: false }, files), options.signal, {
+            projectDir: project.root,
+            role: 'conserto',
+            what: 'último conserto da verificação',
+          });
+          smartCalls += 1;
+          const edits = parseFileBlocks(text).files;
+          if (edits.length > 0) {
+            const applied = await bench.apply(edits);
+            options.refused.push(...applied.refused);
+            applied.deleted.forEach((d) => options.deleted.add(d));
+            applied.written.forEach((w) => options.deleted.delete(w));
+            const final = await bench.check(check.command);
+            check = { command: check.command, ok: final.ok, output: final.output, repairs: check.repairs + 1 };
+          }
+        } catch {
+          // sem o último conserto, a entrega sai marcada como falha na verificação
+        }
+      }
+
       const title = options.question.split('\n')[0]!.trim().slice(0, 60) || 'trabalho da equipe';
       const credits = options.results
         .filter((r) => r.output)
@@ -1657,7 +1860,7 @@ export async function buildApp(options: AppOptions): Promise<FastifyInstance> {
         `VibeForge: ${title}\n\nFeito pela equipe do VibeForge:\n${credits}\n\nRevisado por: ${options.reviewer}${verified}`,
         options.refused,
       );
-      if (!done) return '**Nenhum arquivo mudou**, então nenhuma branch foi criada.';
+      if (!done) return { text: '**Nenhum arquivo mudou**, então nenhuma branch foi criada.', smartCalls };
 
       const list = done.changed
         .slice(0, 20)
@@ -1665,11 +1868,13 @@ export async function buildApp(options: AppOptions): Promise<FastifyInstance> {
         .join('\n');
       const more = done.changed.length > 20 ? `\n- e mais ${done.changed.length - 20}` : '';
       const refused =
-        done.refused.length > 0 ? `\n\n${done.refused.length} arquivo(s) recusado(s) por segurança: ${done.refused.join('; ')}` : '';
+        done.refused.length > 0
+          ? `\n\n**Entrega incompleta:** ${done.refused.length} ${done.refused.length === 1 ? 'arquivo foi recusado' : 'arquivos foram recusados'} pelas checagens e não ${done.refused.length === 1 ? 'entrou' : 'entraram'} na branch: ${done.refused.join('; ')}. Use **Consertar** em Entregas antes de aplicar.`
+          : '';
       const verification = !check
         ? options.command
           ? ''
-          : '\n\nA verificação está desligada. Ligue na tela do projeto para a equipe testar antes de entregar.'
+          : '\n\nNão achei uma checagem segura para rodar sozinha neste projeto. Ligue a verificação na tela do projeto para a equipe testar antes de entregar.'
         : check.ok
           ? `\n\n**Verificação passou** (\`${check.command}\`)${check.repairs > 0 ? `, depois de ${check.repairs} ${check.repairs === 1 ? 'conserto' : 'consertos'} da equipe` : ''}.`
           : `\n\n**A verificação falhou** (\`${check.command}\`). Confira antes do merge:\n\n\`\`\`text\n${check.output.slice(-1500)}\n\`\`\``;
@@ -1688,8 +1893,9 @@ export async function buildApp(options: AppOptions): Promise<FastifyInstance> {
           review: options.reviewText,
         },
       });
-      // A entrega entra no histórico do projeto, onde dá para ver, aplicar ou descartar.
-      await store.addOperation(LOCAL_ACTOR, {
+      // A entrega entra no histórico do projeto, onde dá para ver, consertar, aplicar ou descartar.
+      const incomplete = done.refused.length > 0;
+      const op = await store.addOperation(LOCAL_ACTOR, {
         projectId: options.projectId,
         conversationId: options.conversationId,
         kind: 'entrega',
@@ -1699,19 +1905,51 @@ export async function buildApp(options: AppOptions): Promise<FastifyInstance> {
         tip: (await branchTip(project.root, done.branch)) ?? done.commit,
         files: done.changed.length,
         check: check ? (check.ok ? 'passou' : 'falhou') : null,
+        note: incomplete ? `Incompleta: ${done.refused.length} arquivo(s) recusado(s) pelas checagens.` : null,
+        smartCalls,
       });
+
+      // Aplicar sozinho: só quando a pessoa ligou, e só com tudo passando (verificação de verdade, nada recusado).
+      let autoApplied = '';
+      const settings = await store.getProject(LOCAL_ACTOR, options.projectId);
+      if (settings?.autoApply) {
+        if (check?.ok && !incomplete) {
+          const applied = await applyDelivery(project.root, done.branch, `VibeForge: aplicar "${title}"`);
+          if ('ok' in applied) {
+            await store.updateOperation(LOCAL_ACTOR, op.id, {
+              status: 'aplicada',
+              target: applied.target,
+              tip: applied.tip,
+              mergeCommit: applied.mergeCommit,
+              note: `Aplicada sozinha na ${applied.target}: passou em todas as checagens.`,
+            });
+            autoApplied = `\n\n**Aplicada sozinha** na branch \`${applied.target}\`, porque passou em todas as checagens. Para voltar atrás, use **Desfazer** em Entregas.`;
+          } else {
+            await store.updateOperation(LOCAL_ACTOR, op.id, { note: `Não apliquei sozinho: ${applied.error}` });
+            autoApplied = `\n\nNão apliquei sozinho: ${applied.error}`;
+          }
+        } else {
+          autoApplied = '\n\nNão apliquei sozinho porque nem tudo passou nas checagens. Confira em Entregas.';
+        }
+      }
       const bring =
         options.snapshotFiles > 0
           ? `A branch começa com uma cópia ${options.snapshotFiles === 1 ? 'da sua mudança sem commit' : `das suas ${options.snapshotFiles} mudanças sem commit`}: faça o commit ${options.snapshotFiles === 1 ? 'dela' : 'delas'} antes de aplicar. Como a branch já tem essas mudanças, elas não entram em conflito com elas mesmas.`
           : '';
-      return `---
+      const where = autoApplied.includes('**Aplicada sozinha**')
+        ? autoApplied.trim()
+        : `A sua pasta e a branch \`${project.branch}\` não foram alteradas. Para trazer o trabalho, abra a tela do projeto, em **Entregas**: dá para ver as mudanças, **Consertar**, **Aplicar** ou **Descartar**.${bring ? ` ${bring}` : ''}${autoApplied}`;
+      const text = `---
 **Entregue na branch \`${done.branch}\`**. ${done.changed.length} ${done.changed.length === 1 ? 'arquivo mudou' : 'arquivos mudaram'}:
 ${list}${more}${refused}${verification}
 
-A sua pasta e a branch \`${project.branch}\` não foram alteradas. Para trazer o trabalho, abra a tela do projeto, em **Entregas**: dá para ver as mudanças, **Aplicar** ou **Descartar**.${bring ? ` ${bring}` : ''}${memoryNote ? `\n\n${memoryNote}` : ''}`;
+${where}${memoryNote ? `\n\n${memoryNote}` : ''}
+
+_Chamadas do Inteligente nesta entrega: ${smartCalls}._`;
+      return { text, smartCalls };
     } catch (error) {
       app.log.warn('falha ao entregar na branch');
-      return `**Não foi possível criar a branch:** ${error instanceof Error ? error.message : String(error)}. Os arquivos estão na resposta acima.`;
+      return { text: `**Não foi possível criar a branch:** ${error instanceof Error ? error.message : String(error)}. Os arquivos estão na resposta acima.`, smartCalls };
     }
   }
 
@@ -1974,7 +2212,7 @@ A sua pasta e a branch \`${project.branch}\` não foram alteradas. Para trazer o
     workers: Worker[],
     send: (event: ChatStreamEvent) => void,
     signal: AbortSignal,
-    project: { info: ProjectInfo; base: string; memory: MemoryContext | null } | null,
+    project: TeamRun | null,
   ): Promise<PieceResult[]> {
     const routing = await store.getRouting(LOCAL_ACTOR);
     const byProvider = new Map(workers.map((w) => [w.provider, w]));
@@ -2002,12 +2240,15 @@ A sua pasta e a branch \`${project.branch}\` não foram alteradas. Para trazer o
       .sort((a, b) => WEIGHT_ORDER[a.weight] - WEIGHT_ORDER[b.weight])
       .map((p) => ({ id: p.id, title: p.title, prompt: p.prompt }));
 
+    // Pedaço forte vai para o executor forte (a assinatura), quando a equipe tem um.
+    const strong = new Set(workers.filter((w) => w.local).map((w) => w.provider));
     for await (const event of runTasks({
       tasks,
       executors: workers.map((w) => ({ provider: w.provider, model: w.models[0]!, label: w.label })),
       workers: routing.workers,
+      canRun: (task, executor) => strong.size === 0 || byId.get(task.id)?.weight !== 'forte' || strong.has(executor.provider),
       signal,
-      describeError: describeAnyError,
+      describeError: (error) => (error instanceof CheckRefusal ? error.message : describeAnyError(error)),
       run: async (task, executor, taskSignal) => {
         const piece = byId.get(task.id)!;
         const model = modelFor(executor.provider, piece.weight);

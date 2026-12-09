@@ -96,13 +96,26 @@ A pasta dos projetos criados pelo forge muda com a variável `VIBEFORGE_PROJECTS
 - **Verificação antes da revisão** (desligada até você ligar, na tela do projeto): um comando seu, como `pnpm test`, roda na cópia do projeto, usando as dependências que você já instalou. Se falhar, uma IA da equipe tenta consertar até duas vezes, e o Claude só revisa depois. Se a revisão mexer nos arquivos, a verificação roda de novo. O VibeForge sugere o comando olhando o projeto, mas quem liga é você: a verificação executa no seu computador o código que as IAs escreveram.
 - O resultado vira uma **branch nova** (`vibeforge/...`) numa cópia separada do projeto, e entra em **Entregas**, na tela do projeto. A equipe **nunca** altera a sua pasta nem a sua branch.
 
+**A esteira, para o Claude gastar pouco e o código sair bom:**
+
+- **Plano com contrato.** Ao dividir, o Claude escreve o esqueleto que prende os pedaços (tipos, nomes, assinaturas, onde cada coisa mora) e, para cada pedaço, o critério de pronto. Os executores recebem os dois: as decisões de desenho ficam com quem é bom nelas. Para lógica nova, um pedaço pode escrever os testes enquanto outro escreve o código.
+- **Pedaço forte no executor forte.** Pedaço marcado como "forte" vai para a assinatura que não é o orquestrador (o GPT, quando o Claude orquestra), em vez de um modelo grátis.
+- **Trocas em vez do arquivo inteiro.** Arquivo grande que já existe volta como "procure este trecho, troque por este", e quem aplica é o VibeForge. Arquivo novo ou pequeno vem inteiro.
+- **Checagens sem IA, antes de qualquer IA olhar:** bloco de arquivo que não fechou (resposta cortada) é jogado fora; troca que não acha o trecho, ou que acha duas vezes, é recusada; arquivo que já existia e volta com menos da metade das linhas, sem o pedido mandar remover código, é recusado. Qualquer recusa faz outro executor refazer o pedaço.
+- **Verificação automática segura.** Sem um comando seu, o VibeForge roda sozinho uma checagem que só confere tipos e não executa o projeto (por exemplo, um script `check` que é só `tsc --noEmit`, ou `go vet`). Um script com outro conteúdo não vale, mesmo com o nome "check". Dá para desligar na tela do projeto. Comandos que executam código, como testes, continuam sendo escolha sua.
+- **Escada de conserto:** se a verificação falha, consertam até duas IAs grátis, depois a assinatura forte, e só então o Claude, com o erro e os arquivos na mão.
+- **Revisão pelo diff.** O Claude revisa o que mudou de fato, com o recado de cada executor, em vez das respostas inteiras. Se um pedaço ficou ruim, ele pode devolver com a crítica, e a equipe refaz na mesma cópia (até 2 voltas).
+- **Chamadas contadas.** Cada entrega diz quantas vezes o Claude foi chamado.
+
 **Entregas**, na tela do projeto:
 
 - **Ver mudanças:** os arquivos novos, alterados e apagados, com o trecho do diff de cada um.
+- **Consertar:** o Claude lê o que a entrega muda (e o erro da verificação, e o que você escrever) e devolve trocas, que entram como mais um commit na mesma branch.
 - **Aplicar no projeto:** um merge da entrega na sua branch atual, com um commit de merge. Só com a pasta limpa: se você tem arquivos alterados sem commit, o VibeForge recusa e diz quais, em vez de misturar. Em conflito, o merge é abortado inteiro e nada muda. Depois de aplicada, a branch da entrega é apagada.
+- **Aplicar sozinho** (desligado até você ligar, por projeto): a entrega entra sozinha, mas só quando a verificação passou e nenhum arquivo foi recusado.
 - **Desfazer:** um commit novo que inverte a aplicação. Nada do histórico é reescrito.
 - **Descartar:** apaga a branch de uma entrega que você não quer.
-- Branches `vibeforge/...` de antes do histórico aparecem como "branch antiga", e uma entrega mesclada ou apagada pelo terminal muda de estado sozinha.
+- Entrega com arquivo recusado aparece como **incompleta**. Branches `vibeforge/...` de antes do histórico aparecem como "branch antiga", e uma entrega mesclada ou apagada pelo terminal muda de estado sozinha.
 
 Proteções: nenhum caminho fora do projeto, nada dentro de `.git`, nenhum link simbólico seguido ao gravar, e os hooks do repositório não rodam nos commits do VibeForge (nem no merge de aplicar).
 
