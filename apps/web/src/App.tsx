@@ -6,6 +6,7 @@ import type {
   ProviderId,
   RoutingMode,
   SettingsSnapshot,
+  TeamPiece,
   Tier,
 } from '@vibeforge/shared';
 import { api, streamChat, type ChatRequest } from './api';
@@ -23,6 +24,8 @@ export interface StreamingState {
   notices: string[];
   /** O modelo está raciocinando antes de escrever. */
   thinking: boolean;
+  /** Pedaços em que o orquestrador dividiu o pedido. Vazio quando ele respondeu sozinho. */
+  pieces: TeamPiece[];
 }
 
 const MODE_KEY = 'vibeforge.mode';
@@ -150,6 +153,7 @@ export function App() {
             route: null,
             notices: [],
             thinking: false,
+            pieces: [],
           });
           break;
         case 'route':
@@ -168,6 +172,14 @@ export function App() {
           break;
         case 'notice':
           if (current) update({ ...current, notices: [...current.notices, event.message] });
+          break;
+        case 'team':
+          if (current) update({ ...current, pieces: event.pieces });
+          break;
+        case 'piece':
+          if (current) {
+            update({ ...current, pieces: current.pieces.map((p) => (p.id === event.piece.id ? event.piece : p)) });
+          }
           break;
         case 'delta':
           if (current) update({ ...current, text: current.text + event.text, thinking: false });

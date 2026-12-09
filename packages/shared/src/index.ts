@@ -268,6 +268,24 @@ export const providerSettingsSchema = z.object({
 });
 export type ProviderSettingsInput = z.infer<typeof providerSettingsSchema>;
 
+/** O peso de um pedaço de trabalho, que decide qual modelo de cada IA atende. */
+export const PIECE_WEIGHTS = ['leve', 'media', 'forte'] as const;
+export type PieceWeight = (typeof PIECE_WEIGHTS)[number];
+
+export type PieceStatus = 'waiting' | 'running' | 'retry' | 'done' | 'failed';
+
+/** Um pedaço do trabalho dividido pelo orquestrador, como aparece na tela. */
+export interface TeamPiece {
+  id: string;
+  title: string;
+  weight: PieceWeight;
+  status: PieceStatus;
+  /** Quem está fazendo (ou fez) este pedaço. */
+  label: string | null;
+  model: string | null;
+  error: string | null;
+}
+
 /** Eventos enviados pelo servidor durante o streaming de uma resposta (Server-Sent Events). */
 export type ChatStreamEvent =
   /** `userMessage` ausente quando é uma nova resposta para a mesma pergunta. */
@@ -275,6 +293,10 @@ export type ChatStreamEvent =
   /** Pode chegar mais de uma vez: quando o rápido pede ajuda ou um provedor falha, a resposta recomeça. */
   | { type: 'route'; tier: Tier; provider: ProviderId; model: string; reason: string }
   | { type: 'notice'; message: string }
+  /** O orquestrador dividiu o pedido: estes são os pedaços, todos esperando. */
+  | { type: 'team'; pieces: TeamPiece[] }
+  /** Um pedaço mudou de situação. */
+  | { type: 'piece'; piece: TeamPiece }
   /** O modelo começou a raciocinar: ainda não há texto, mas ele não travou. */
   | { type: 'thinking' }
   | { type: 'delta'; text: string }

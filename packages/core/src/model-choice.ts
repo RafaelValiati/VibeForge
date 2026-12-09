@@ -1,4 +1,4 @@
-import type { ProviderId, Skill } from '@vibeforge/shared';
+import type { PieceWeight, ProviderId, Skill } from '@vibeforge/shared';
 import { profileFor } from './team.js';
 
 /**
@@ -8,7 +8,7 @@ import { profileFor } from './team.js';
  * - `media`: escrever uma função já especificada, um teste de caso definido.
  * - `forte`: decidir arquitetura, achar a causa de um bug, revisar o trabalho dos outros.
  */
-export type Weight = 'leve' | 'media' | 'forte';
+export type Weight = PieceWeight;
 
 export interface ModelRoster {
   provider: ProviderId;

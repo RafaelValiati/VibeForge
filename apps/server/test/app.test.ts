@@ -744,3 +744,152 @@ describe('GPT pela assinatura (Codex)', () => {
     await slow;
   });
 });
+
+describe('divisão de tarefas', () => {
+  const plan = JSON.stringify({
+    pedacos: [
+      { titulo: 'Tabela de usuários', instrucao: 'Escreva o SQL da tabela users', peso: 'leve' },
+      { titulo: 'Rota de cadastro', instrucao: 'Escreva a rota POST /users em Fastify', peso: 'media' },
+    ],
+  });
+
+  /** Claude pela assinatura como orquestrador: na primeira chamada responde `first`, depois revisa. */
+  function orchestrator(first: string, review = 'Cadastro completo, revisado.') {
+    const calls: Array<{ system: string; last: string }> = [];
+    localAgent.stream = async function* (options) {
+      calls.push({ system: options.system, last: options.history.at(-1)?.content ?? '' });
+      yield calls.length === 1 ? first : review;
+    };
+    return calls;
+  }
+
+  async function setup() {
+    await app.inject({
+      method: 'PUT',
+      url: '/api/providers/groq',
+      headers: auth,
+      payload: { enabled: true, model: 'llama-3.1-8b-instant', apiKey: 'chave' },
+    });
+    await app.inject({
+      method: 'PUT',
+      url: '/api/providers/gemini',
+      headers: auth,
+      payload: { enabled: true, model: 'gemini-3.8-flash', apiKey: 'chave' },
+    });
+    await app.inject({
+      method: 'PUT',
+      url: '/api/providers/claude-code',
+      headers: auth,
+      payload: { enabled: true, model: 'sonnet' },
+    });
+    models.groq = streamingModel(['CREATE TABLE users (id int);']);
+    models.gemini = streamingModel(['app.post("/users", handler);']);
+    return (await newConversation()).id as string;
+  }
+
+  it('o Claude divide, Groq e Gemini executam ao mesmo tempo, o Claude revisa', async () => {
+    const calls = orchestrator(`[[DIVIDIR]]${plan}`);
+    const id = await setup();
+    const events = await say(id, 'implemente o cadastro de usuários com banco e rota', 'smart');
+
+    // A tela recebe os pedaços e acompanha cada um até ficar pronto.
+    const team = events.find((e) => e.type === 'team');
+    expect(team).toMatchObject({ pieces: [{ title: 'Tabela de usuários' }, { title: 'Rota de cadastro' }] });
+    const done = events.filter((e) => e.type === 'piece' && e.piece.status === 'done');
+    expect(done).toHaveLength(2);
+    expect(new Set(done.map((e) => (e as { piece: { label: string } }).piece.label))).toEqual(new Set(['Groq', 'Google Gemini']));
+
+    // O plano nunca aparece como texto; a resposta final é a revisão.
+    expect(textOf(events)).toBe('Cadastro completo, revisado.');
+    expect(textOf(events)).not.toContain('DIVIDIR');
+
+    // A revisão recebeu o trabalho dos dois executores.
+    expect(calls).toHaveLength(2);
+    expect(calls[0]!.system).toContain('DIVISÃO DE TRABALHO');
+    expect(calls[1]!.last).toContain('CREATE TABLE users');
+    expect(calls[1]!.last).toContain('app.post("/users"');
+    expect(calls[1]!.system).not.toContain('DIVISÃO DE TRABALHO');
+
+    const final = events.find((e) => e.type === 'done') as { message: { content: string; routeReason: string } };
+    expect(final.message.content).toBe('Cadastro completo, revisado.');
+    expect(final.message.routeReason).toMatch(/a equipe dividiu em 2 pedaços/);
+  });
+
+  it('sem divisão, o Claude responde direto, como sempre', async () => {
+    orchestrator('Resposta direta do Claude.');
+    const id = await setup();
+    const events = await say(id, 'explique a diferença entre REST e GraphQL em detalhes', 'smart');
+    expect(textOf(events)).toBe('Resposta direta do Claude.');
+    expect(events.some((e) => e.type === 'team')).toBe(false);
+  });
+
+  it('plano quebrado: avisa e o Claude responde sozinho', async () => {
+    const calls = orchestrator('[[DIVIDIR]]{"pedacos": [ {"titulo": "só isso"', 'Fiz eu mesmo.');
+    const id = await setup();
+    const events = await say(id, 'implemente o cadastro de usuários', 'smart');
+    expect(events.some((e) => e.type === 'notice' && /plano veio incompleto/.test(e.message))).toBe(true);
+    expect(textOf(events)).toBe('Fiz eu mesmo.');
+    // Na segunda chamada ele não pode dividir de novo.
+    expect(calls[1]!.system).not.toContain('DIVISÃO DE TRABALHO');
+  });
+
+  it('executor que falha passa o pedaço para outro', async () => {
+    orchestrator(`[[DIVIDIR]]${plan}`);
+    const id = await setup();
+    models.groq = new MockLanguageModelV4({
+      doStream: async () => {
+        throw Object.assign(new Error('caiu'), { statusCode: 500 });
+      },
+    });
+    const events = await say(id, 'implemente o cadastro de usuários', 'smart');
+    expect(events.some((e) => e.type === 'piece' && e.piece.status === 'retry')).toBe(true);
+    // Os dois pedaços terminaram, mesmo com o Groq fora.
+    expect(events.filter((e) => e.type === 'piece' && e.piece.status === 'done')).toHaveLength(2);
+    expect(textOf(events)).toBe('Cadastro completo, revisado.');
+  });
+
+  it('se ninguém consegue um pedaço, a revisão faz ele', async () => {
+    const calls = orchestrator(`[[DIVIDIR]]${plan}`);
+    const id = await setup();
+    const broken = () =>
+      new MockLanguageModelV4({
+        doStream: async () => {
+          throw Object.assign(new Error('caiu'), { statusCode: 500 });
+        },
+      });
+    models.groq = broken();
+    models.gemini = broken();
+    const events = await say(id, 'implemente o cadastro de usuários', 'smart');
+    expect(events.filter((e) => e.type === 'piece' && e.piece.status === 'failed')).toHaveLength(2);
+    expect(calls[1]!.last).toMatch(/Faça você mesmo/);
+    expect(textOf(events)).toBe('Cadastro completo, revisado.');
+  });
+
+  it('sem executores, nem oferece a divisão', async () => {
+    const calls = orchestrator('Sozinho.');
+    await app.inject({
+      method: 'PUT',
+      url: '/api/providers/claude-code',
+      headers: auth,
+      payload: { enabled: true, model: 'sonnet' },
+    });
+    const id = (await newConversation()).id as string;
+    await say(id, 'implemente o cadastro', 'smart');
+    expect(calls[0]!.system).not.toContain('DIVISÃO DE TRABALHO');
+  });
+
+  it('IA cobrada por requisição nunca vira executora', async () => {
+    const calls = orchestrator('ok');
+    await setup();
+    await app.inject({
+      method: 'PUT',
+      url: '/api/providers/openai',
+      headers: auth,
+      payload: { enabled: true, model: 'gpt-5', apiKey: 'chave', paidAcknowledged: true },
+    });
+    const id = (await newConversation()).id as string;
+    await say(id, 'implemente o cadastro', 'smart');
+    expect(calls[0]!.system).toContain('Groq');
+    expect(calls[0]!.system).not.toMatch(/executores mais baratos \([^)]*OpenAI/);
+  });
+});

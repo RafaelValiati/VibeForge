@@ -153,8 +153,10 @@ export function assembleTeam(members: TeamMember[]): AssembledTeam {
 
   // Empate de força: quem sabe planejar é o inteligente, porque é ele que orquestra os outros.
   const plans = (m: TeamMember) => Number(m.profile.skills.includes('planning'));
+  // Depois, o que já está pago (grátis ou assinatura) vence o que cobra por requisição.
+  const flat = (m: TeamMember) => Number(!m.paid);
   const byQuality = [...generalists].sort(
-    (a, b) => qualityOf(b) - qualityOf(a) || plans(b) - plans(a) || speedOf(b) - speedOf(a),
+    (a, b) => qualityOf(b) - qualityOf(a) || plans(b) - plans(a) || flat(b) - flat(a) || speedOf(b) - speedOf(a),
   );
   const smartCandidate = byQuality[0];
   const free = generalists.filter((m) => !m.paid && !m.localAgent && m.id !== smartCandidate?.id).sort(byRealSpeed);

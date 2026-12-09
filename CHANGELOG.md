@@ -1,5 +1,15 @@
 # Registro de mudanças
 
+## 0.9.0 — A equipe trabalha junta
+
+- **O Inteligente agora pode dividir o trabalho.** Quando o pedido tem partes independentes, ele escreve um plano com os pedaços, e a equipe (Groq, Gemini, GPT pela assinatura) executa ao mesmo tempo. Depois ele revisa, corrige e entrega uma resposta só.
+- **Quem decide se vale dividir é o orquestrador**, não uma regra fixa. Pergunta, explicação ou decisão continuam com resposta direta, em streaming, como antes. O plano nunca aparece na tela.
+- **Cada pedaço vai no modelo certo pelo peso:** leve, médio ou forte. Os pesados saem primeiro, com a executora mais forte.
+- **Pedaço que falha passa para outra IA.** Se ninguém conseguir, o orquestrador faz ele mesmo na revisão.
+- **Nada cobrado por requisição entra na equipe.** E, no empate, o time automático prefere a assinatura a uma API paga como Inteligente.
+- **Você acompanha na tela:** cada pedaço, quem está fazendo, em qual modelo, e o que já ficou pronto.
+- 208 testes automatizados.
+
 ## 0.8.0 — O seu GPT Pro entra pela assinatura
 
 - **Nova IA: "GPT pela assinatura".** Executa o Codex instalado no seu computador, com o login do ChatGPT que você já fez. O uso entra no seu plano Plus ou Pro, sem cobrança por requisição, e o VibeForge nunca vê o seu login.
