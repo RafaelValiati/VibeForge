@@ -369,3 +369,24 @@ export type ChatStreamEvent =
   | { type: 'error'; message: string };
 
 export const TOKEN_HEADER = 'x-vibeforge-token';
+
+/** O papel de uma chamada em andamento. */
+export type LiveRole = 'rapido' | 'inteligente' | 'interface' | 'executor' | 'conserto' | 'memoria';
+
+export interface LiveCall {
+  id: string;
+  role: LiveRole;
+  provider: ProviderId;
+  label: string;
+  model: string;
+  /** O que ela está fazendo, em poucas palavras (o pedaço, por exemplo). */
+  what: string | null;
+  startedAt: number;
+}
+
+/** O time agora: quem está no rodízio do Rápido, quem é o próximo, e quem está trabalhando. */
+export interface TeamLive {
+  fastPool: Array<{ provider: ProviderId; label: string; model: string; next: boolean; inRotation: boolean }>;
+  smart: { provider: ProviderId; label: string; model: string } | null;
+  active: LiveCall[];
+}

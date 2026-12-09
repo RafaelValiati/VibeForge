@@ -1,5 +1,10 @@
 # Registro de mudanças
 
+## 0.14.0 — Cada IA sabe o seu papel, e o time aparece ao vivo
+
+- **Papéis no prompt:** o Inteligente sabe que planeja, decide e revisa, quem é o Rápido e quem executa pedaços; o Rápido sabe que o complexo vai para o Inteligente. Com os nomes de verdade do seu time.
+- **Botão "Equipe" no topo:** mostra o rodízio do Rápido e quem é a próxima da vez, o Inteligente, e quem está trabalhando agora, em que papel, em qual pedaço e há quanto tempo.
+
 ## 0.13.0 — Mapa do projeto
 
 - **O Inteligente recebe um mapa das pastas:** o que mora em cada uma e as funções e classes que ela oferece. Assim ele sabe onde procurar e abre só os arquivos da tarefa, em vez de explorar o projeto a cada conversa.

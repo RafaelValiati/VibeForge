@@ -1586,3 +1586,80 @@ describe('mapa do projeto', () => {
     expect(memory).not.toContain('src/auth/:');
   });
 });
+
+describe('cada IA sabe o seu papel, e o time aparece ao vivo', () => {
+  async function connect() {
+    for (const [id, model] of [
+      ['groq', 'llama-3.1-8b-instant'],
+      ['gemini', 'gemini-3.8-flash'],
+    ] as const) {
+      await app.inject({ method: 'PUT', url: `/api/providers/${id}`, headers: auth, payload: { enabled: true, model, apiKey: 'chave' } });
+    }
+    await app.inject({ method: 'PUT', url: '/api/providers/claude-code', headers: auth, payload: { enabled: true, model: 'sonnet' } });
+  }
+
+  it('o Claude sabe que é o Inteligente e quem está no time', async () => {
+    const systems: string[] = [];
+    localAgent.stream = async function* (options) {
+      systems.push(options.system);
+      yield 'ok';
+    };
+    await connect();
+    const id = (await newConversation()).id as string;
+    await say(id, 'planeje a arquitetura do sistema de pagamentos', 'smart');
+    expect(systems[0]).toMatch(/Você é o Inteligente do time do VibeForge: planeja, decide e revisa\./);
+    expect(systems[0]).toMatch(/Rápido \((Groq e Google Gemini|Google Gemini e Groq), alternando\)/);
+    expect(systems[0]).toMatch(/executa pedaços em paralelo: .*Groq.*Google Gemini|executa pedaços em paralelo: .*Google Gemini.*Groq/);
+  });
+
+  it('o Rápido sabe que o complexo vai para o Inteligente', async () => {
+    const prompts: string[] = [];
+    const capture = new MockLanguageModelV4({
+      doStream: async (call) => {
+        prompts.push(JSON.stringify(call.prompt));
+        return (streamingModel(['oi!']) as unknown as { doStream: (c: unknown) => unknown }).doStream(call) as never;
+      },
+    });
+    models.groq = capture;
+    models.gemini = capture;
+    await connect();
+    const id = (await newConversation()).id as string;
+    await say(id, 'oi', 'fast');
+    expect(prompts[0]).toMatch(/Você é o Rápido do time do VibeForge/);
+    expect(prompts[0]).toMatch(/Inteligente \(Claude pela assinatura\)/);
+  });
+
+  it('o painel mostra o rodízio do Rápido, quem é o próximo, e alterna a cada mensagem', async () => {
+    await connect();
+    const live = async () => (await app.inject({ method: 'GET', url: '/api/team/live', headers: auth })).json();
+    const before = await live();
+    expect(before.fastPool.map((f: { label: string }) => f.label).sort()).toEqual(['Google Gemini', 'Groq']);
+    expect(before.fastPool.every((f: { inRotation: boolean }) => f.inRotation)).toBe(true);
+    const firstNext = before.fastPool.find((f: { next: boolean }) => f.next).label;
+    // Olhar o painel não gasta a vez.
+    expect((await live()).fastPool.find((f: { next: boolean }) => f.next).label).toBe(firstNext);
+    const id = (await newConversation()).id as string;
+    await say(id, 'oi', 'fast');
+    expect((await live()).fastPool.find((f: { next: boolean }) => f.next).label).not.toBe(firstNext);
+    expect(before.smart.label).toBe('Claude pela assinatura');
+  });
+
+  it('quem está trabalhando aparece enquanto trabalha e some quando termina', async () => {
+    let release = () => {};
+    const blocked = new Promise<void>((r) => (release = r));
+    localAgent.stream = async function* () {
+      await blocked;
+      yield 'pronto';
+    };
+    await connect();
+    const id = (await newConversation()).id as string;
+    const pending = say(id, 'planeje a arquitetura completa', 'smart');
+    await new Promise((r) => setTimeout(r, 50));
+    const during = (await app.inject({ method: 'GET', url: '/api/team/live', headers: auth })).json();
+    expect(during.active).toMatchObject([{ role: 'inteligente', label: 'Claude pela assinatura', model: 'sonnet' }]);
+    release();
+    await pending;
+    const after = (await app.inject({ method: 'GET', url: '/api/team/live', headers: auth })).json();
+    expect(after.active).toEqual([]);
+  });
+});

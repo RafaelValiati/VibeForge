@@ -96,6 +96,14 @@ export class Rotation {
   private turn = 0;
 
   /** Rotaciona as candidatas gratuitas do mesmo nível, mantendo as pagas onde estão. */
+  /** A ordem que a próxima mensagem simples vai usar, sem gastar a vez. */
+  preview(list: Candidate[]): Candidate[] {
+    const turn = this.turn;
+    const out = this.spread(list);
+    this.turn = turn;
+    return out;
+  }
+
   spread(list: Candidate[]): Candidate[] {
     const slots: number[] = [];
     list.forEach((c, i) => {
