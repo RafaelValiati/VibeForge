@@ -19,7 +19,7 @@ import { normalizeProjectPath } from './files.js';
  */
 
 export const MEMORY_PATH = '.vibeforge/memoria.md';
-export const MEMORY_SECTIONS = ['basico', 'padroes', 'decisoes', 'andamento'] as const;
+export const MEMORY_SECTIONS = ['basico', 'padroes', 'decisoes', 'andamento', 'mapa'] as const;
 export type MemorySection = (typeof MEMORY_SECTIONS)[number];
 
 export const SECTION_TITLE: Record<MemorySection, string> = {
@@ -27,6 +27,7 @@ export const SECTION_TITLE: Record<MemorySection, string> = {
   padroes: 'Padrões',
   decisoes: 'Decisões',
   andamento: 'Andamento',
+  mapa: 'Mapa',
 };
 
 /** Teto do arquivo inteiro. Acima disso, as anotações automáticas mais antigas saem. */
@@ -52,7 +53,7 @@ export interface Memory {
 }
 
 export function emptyMemory(): Memory {
-  return { sections: { basico: [], padroes: [], decisoes: [], andamento: [] }, extra: '' };
+  return { sections: { basico: [], padroes: [], decisoes: [], andamento: [], mapa: [] }, extra: '' };
 }
 
 const fold = (text: string) =>
@@ -67,6 +68,7 @@ function sectionOf(heading: string): MemorySection | null {
   if (h.startsWith('padro') || h.startsWith('padra') || h.startsWith('convenc')) return 'padroes';
   if (h.startsWith('decis')) return 'decisoes';
   if (h.startsWith('andamento') || h.startsWith('progresso') || h.startsWith('status')) return 'andamento';
+  if (h.startsWith('mapa')) return 'mapa';
   return null;
 }
 
@@ -322,6 +324,33 @@ export function forget(memory: Memory, raw: string): AppliedOps {
   return { memory: next, added: [], removed: [target!], refused: [] };
 }
 
+/** As frases do mapa guardadas na memória: "src/rotas/: rotas HTTP." vira { "src/rotas/": "rotas HTTP." }. */
+export function mapDescriptions(memory: Memory): Record<string, string> {
+  const out: Record<string, string> = {};
+  for (const entry of memory.sections.mapa) {
+    const m = /^(\S+\/)\s*[:\-–—]\s*(.+)$/.exec(entry.text);
+    if (m) out[m[1]!] = m[2]!.trim();
+  }
+  return out;
+}
+
+/**
+ * Acrescenta frases ao mapa só para pastas que ainda não têm: uma frase que já existe
+ * (inclusive a que você corrigiu à mão) nunca é trocada.
+ */
+export function withMapDescriptions(memory: Memory, descriptions: Record<string, string>): { memory: Memory; added: number } {
+  const next = clone(memory);
+  const have = mapDescriptions(next);
+  let added = 0;
+  for (const [folder, text] of Object.entries(descriptions).sort(([a], [b]) => a.localeCompare(b))) {
+    if (have[folder] || looksSecret(text)) continue;
+    next.sections.mapa = [...next.sections.mapa.filter((e) => !placeholder(e)), { text: `${folder}: ${text}`, date: null, fixed: false, files: [], commit: null }];
+    added += 1;
+  }
+  next.sections.mapa.sort((a, b) => a.text.localeCompare(b.text));
+  return { memory: next, added };
+}
+
 /** Tira exatamente a anotação com esse texto (o "esquece" já confirmado). */
 export function removeExact(memory: Memory, text: string): Memory {
   const target = fold(text.trim());
@@ -351,8 +380,10 @@ export function trimMemory(memory: Memory, limit = MEMORY_FILE_LIMIT): { memory:
   const next = clone(memory);
   let dropped = 0;
   const removable = (s: MemorySection) => next.sections[s].findIndex((e) => !e.fixed && e.commit);
+  // O mapa tem o seu próprio teto (uma linha por pasta) e não conta aqui: senão empurraria as decisões para fora.
+  const size = () => serializeMemory({ ...next, sections: { ...next.sections, mapa: [] } }).length;
   for (const section of ['andamento', 'decisoes', 'padroes', 'basico'] as const) {
-    while (serializeMemory(next).length > limit) {
+    while (size() > limit) {
       const index = removable(section);
       if (index === -1) break;
       next.sections[section].splice(index, 1);
@@ -485,7 +516,7 @@ export function parseMemoryOps(raw: string): MemoryOps {
           if (!item || typeof item !== 'object') return [];
           const entry = item as { secao?: unknown; texto?: unknown; arquivos?: unknown };
           const section = typeof entry.secao === 'string' ? sectionOf(entry.secao) : null;
-          if (!section || typeof entry.texto !== 'string') return [];
+          if (!section || section === 'mapa' || typeof entry.texto !== 'string') return [];
           const files = Array.isArray(entry.arquivos) ? entry.arquivos.filter((f): f is string => typeof f === 'string') : [];
           return [{ section, text: entry.texto, files }];
         })

@@ -6,3 +6,4 @@ export * from './model-choice.js';
 export * from './orchestrate.js';
 export * from './files.js';
 export * from './memory.js';
+export * from './map.js';

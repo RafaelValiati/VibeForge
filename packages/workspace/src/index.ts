@@ -3,7 +3,7 @@ import { randomBytes } from 'node:crypto';
 import { lstat, mkdir, readFile, readdir, realpath, rm, stat, symlink, unlink, writeFile } from 'node:fs/promises';
 import { basename, dirname, join, sep } from 'node:path';
 import { platform } from 'node:os';
-import { MAX_FILE_CHARS, MEMORY_PATH, normalizeProjectPath, type FileEdit } from '@vibeforge/core';
+import { CODE_FILE, MAX_FILE_CHARS, MEMORY_PATH, extractSymbols, normalizeProjectPath, type FileEdit, type FileSymbols } from '@vibeforge/core';
 
 /**
  * Tudo o que o VibeForge faz no repositório do usuário passa por aqui.
@@ -260,6 +260,61 @@ export async function readProjectFile(root: string, rawPath: string, maxBytes = 
 }
 
 export const readMemoryFile = (root: string) => readProjectFile(root, MEMORY_PATH);
+
+const symbolCache = new Map<string, { at: number; signature: string; files: FileSymbols[] }>();
+
+/**
+ * Uma assinatura barata do estado da pasta: o commit atual, a lista do que mudou e a
+ * hora da última mudança de cada arquivo alterado. Mudou a assinatura, o mapa lê de novo.
+ */
+async function folderSignature(root: string): Promise<string> {
+  const head = await git(root, ['rev-parse', '--verify', '--quiet', 'HEAD']);
+  const status = await git(root, ['status', '--porcelain', '--untracked-files=all']);
+  const times: string[] = [];
+  for (const row of status.stdout.split('\n').filter(Boolean).slice(0, 500)) {
+    const path = row.slice(3).split(' -> ').at(-1)!.replace(/^"|"$/g, '');
+    const info = await lstat(join(root, ...path.split('/'))).catch(() => null);
+    times.push(`${path}:${info?.mtimeMs ?? 0}:${info?.size ?? 0}`);
+  }
+  return `${head.stdout.trim()}|${status.stdout}|${times.join(',')}`;
+}
+
+/**
+ * Os arquivos do projeto e o que cada um oferece, lidos do código sem IA. Respeita o
+ * .gitignore, pula arquivos grandes e para depois de um número de arquivos lidos.
+ * Reaproveita a última leitura enquanto a pasta não muda: o mapa é pedido a cada
+ * mensagem do Inteligente, e reler tudo toda vez seria desperdício.
+ */
+export async function projectSymbols(root: string, options = { maxFiles: 3_000, maxBytes: 150_000, ttlMs: 10 * 60_000 }): Promise<FileSymbols[]> {
+  const signature = await folderSignature(root);
+  const cached = symbolCache.get(root);
+  if (cached && cached.signature === signature && Date.now() - cached.at < options.ttlMs) return cached.files;
+  const files: FileSymbols[] = [];
+  let read = 0;
+  for (const path of await listWorkingFiles(root, 20_000)) {
+    if (!CODE_FILE.test(path) || read >= options.maxFiles) {
+      files.push({ path, symbols: [] });
+      continue;
+    }
+    const full = join(root, ...path.split('/'));
+    const info = await lstat(full).catch(() => null);
+    if (!info?.isFile() || info.size > options.maxBytes) {
+      files.push({ path, symbols: [] });
+      continue;
+    }
+    read += 1;
+    const content = await readFile(full, 'utf8').catch(() => '');
+    files.push({ path, symbols: extractSymbols(path, content) });
+  }
+  symbolCache.set(root, { at: Date.now(), signature, files });
+  return files;
+}
+
+/** Esquece o que foi lido, para o próximo mapa ler de novo. */
+export function forgetProjectSymbols(root?: string): void {
+  if (root) symbolCache.delete(root);
+  else symbolCache.clear();
+}
 
 /** Quantas linhas mudar nos arquivos de uma anotação para ela contar como possivelmente velha. */
 export const STALE_LINES = 40;

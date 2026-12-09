@@ -252,7 +252,14 @@ export interface ProjectStatus {
   /** O que o VibeForge sugere, olhando o projeto. Só uma sugestão: quem liga é o usuário. */
   suggestedCheck: string | null;
   /** A memória do projeto (.vibeforge/memoria.md). Null quando a pasta não está acessível. */
-  memory: { exists: boolean; entries: number; pending: number } | null;
+  memory: {
+    exists: boolean;
+    entries: number;
+    pending: number;
+    /** Pastas do projeto no mapa, e quantas já têm a frase que diz o que mora ali. */
+    mapFolders: number;
+    mapDescribed: number;
+  } | null;
 }
 
 /** A memória como está agora, com o que ainda espera a próxima entrega. */
