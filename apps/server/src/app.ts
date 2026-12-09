@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto';
-import { tmpdir } from 'node:os';
+import { homedir, tmpdir } from 'node:os';
 import { existsSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import fastifyStatic from '@fastify/static';
@@ -17,6 +17,10 @@ import {
   runTasks,
   chooseModel,
   divisionInstructions,
+  mergeTeamFiles,
+  parseFileBlocks,
+  workerPrompt,
+  type FileEdit,
   parseDivision,
   reviewRequest,
   WORKER_SYSTEM_PROMPT,
@@ -54,6 +58,7 @@ import {
   createConversationSchema,
   listModelsSchema,
   providerIdSchema,
+  projectSchema,
   providerSettingsSchema,
   regenerateSchema,
   routingSettingsSchema,
@@ -65,11 +70,13 @@ import {
   type PieceWeight,
   type TeamPiece,
   type ProviderId,
+  type ProjectStatus,
   type ProviderStatus,
   type RoutingMode,
   type RoutingSettings,
   type SettingsSnapshot,
 } from '@vibeforge/shared';
+import { deliverToBranch, inspectProject, listProjectFiles, readAtBase, type ProjectInfo } from '@vibeforge/workspace';
 import { CONTENT_SECURITY_POLICY, allowedHosts, tokensMatch } from './security.js';
 
 export const SYSTEM_PROMPT = `Você é o VibeForge, um parceiro de projeto para pessoas que constroem software conversando com IA.
@@ -96,6 +103,8 @@ export interface AppOptions {
   modelFactory?: (config: ModelConfig) => LanguageModel;
   /** Agente instalado no computador. Trocável nos testes. */
   localAgent?: LocalAgentAdapter;
+  /** Onde ficam as cópias temporárias do projeto. Padrão: ~/.vibeforge/worktrees. */
+  worktreesDir?: string;
   /** GPT pela assinatura, pelo Codex instalado no computador. Trocável nos testes. */
   codexAgent?: LocalAgentAdapter;
   /** Consulta a lista de modelos no provedor. Trocável nos testes. */
@@ -136,7 +145,13 @@ export async function buildApp(options: AppOptions): Promise<FastifyInstance> {
   /** Roda um programa de assinatura respeitando a fila dele: uma execução por vez em cada um. */
   async function* fromLocal(
     provider: LocalProviderId,
-    request: { model: string; system: string; history: Array<{ role: 'user' | 'assistant'; content: string }>; signal: AbortSignal },
+    request: {
+      model: string;
+      system: string;
+      history: Array<{ role: 'user' | 'assistant'; content: string }>;
+      signal: AbortSignal;
+      projectDir?: string;
+    },
   ): AsyncGenerator<string> {
     const turn = (localQueues.get(provider) ?? Promise.resolve()).catch(() => undefined);
     let release = () => {};
@@ -262,10 +277,39 @@ export async function buildApp(options: AppOptions): Promise<FastifyInstance> {
     if (routing.fast !== current.fast || routing.smart !== current.smart || routing.frontend !== current.frontend || routing.auto !== current.auto || routing.workers !== current.workers) {
       await store.saveRouting(LOCAL_ACTOR, routing);
     }
-    return { providers, routing, teamNotes };
+    return { providers, routing, teamNotes, project: await projectStatus() };
+  }
+
+  /** O projeto ativo, conferido agora: a pasta pode ter mudado desde que foi escolhida. */
+  async function activeProject(): Promise<{ path: string; info: ProjectInfo | { error: string } } | null> {
+    const path = await store.getProjectPath(LOCAL_ACTOR);
+    if (!path) return null;
+    return { path, info: await inspectProject(path) };
+  }
+
+  async function projectStatus(): Promise<ProjectStatus | null> {
+    const project = await activeProject();
+    if (!project) return null;
+    const { path, info } = project;
+    if ('error' in info) return { path, name: null, branch: null, head: null, uncommitted: 0, error: info.error };
+    return { path: info.root, name: info.name, branch: info.branch, head: info.head, uncommitted: info.uncommitted, error: null };
   }
 
   app.get('/api/settings', async () => settingsSnapshot());
+
+  /** Escolhe (ou desliga, com caminho vazio) a pasta em que a equipe trabalha. */
+  app.put('/api/project', async (request, reply) => {
+    const body = projectSchema.safeParse(request.body);
+    if (!body.success) return reply.code(400).send({ error: 'Dados inválidos.' });
+    if (!body.data.path) {
+      await store.saveProjectPath(LOCAL_ACTOR, null);
+      return settingsSnapshot();
+    }
+    const info = await inspectProject(body.data.path);
+    if ('error' in info) return reply.code(400).send({ error: info.error });
+    await store.saveProjectPath(LOCAL_ACTOR, info.root);
+    return settingsSnapshot();
+  });
 
   app.put<{ Params: { id: string } }>('/api/providers/:id', async (request, reply) => {
     const id = providerIdSchema.safeParse(request.params.id);
@@ -435,6 +479,13 @@ export async function buildApp(options: AppOptions): Promise<FastifyInstance> {
     // O que o modelo lê. Na revisão da equipe, a última pergunta vira o pedido de revisão.
     let turns = allTurns;
 
+    // Projeto escolhido e acessível: o inteligente pode ler e a equipe pode escrever (numa branch nova).
+    const project = decision.tier === 'smart' ? await activeProject() : null;
+    const workspace = project && !('error' in project.info) ? project.info : null;
+    if (project && 'error' in project.info) {
+      send({ type: 'notice', message: `O projeto não está acessível (${project.info.error}). A equipe responde só no chat.` });
+    }
+
     const stream = async function* (candidate: Candidate, req: StreamRequest) {
       if (isLocalProvider(candidate.provider)) {
         for await (const text of fromLocal(candidate.provider, {
@@ -442,6 +493,8 @@ export async function buildApp(options: AppOptions): Promise<FastifyInstance> {
           system: req.system,
           history: turns.slice(-HISTORY_LIMIT),
           signal: req.signal,
+          // O rápido não lê o projeto: ler arquivos custa tempo, e ele existe para responder na hora.
+          projectDir: workspace && candidate.tier !== 'fast' ? workspace.root : undefined,
         })) {
           yield { type: 'text' as const, text };
         }
@@ -499,9 +552,11 @@ export async function buildApp(options: AppOptions): Promise<FastifyInstance> {
     try {
       // A divisão só é oferecida ao inteligente, e só quando há alguém para executar.
       const team = decision.tier === 'smart' ? await workersFor(plan) : [];
-      const division = team.length > 0 ? divisionInstructions(team.map((w) => w.label)) : undefined;
+      const brief = workspace ? { name: workspace.name, files: await listProjectFiles(workspace.root, workspace.head) } : undefined;
+      const division = team.length > 0 ? divisionInstructions(team.map((w) => w.label), undefined, brief) : undefined;
       let result = await drive(runRoutedChat({ ...base, decision, division }));
       let routeReason = result.reason;
+      let delivery = '';
 
       if (result.division !== undefined) {
         const pieces = parseDivision(result.division);
@@ -513,9 +568,13 @@ export async function buildApp(options: AppOptions): Promise<FastifyInstance> {
           result = await drive(runRoutedChat({ ...base, decision }));
           routeReason = result.reason;
         } else {
-          const results = await runTeam(pieces, team, send, abort.signal);
+          const results = await runTeam(pieces, team, send, abort.signal, workspace);
           const finished = results.filter((r) => r.output).length;
-          turns = [...allTurns.slice(0, -1), { role: 'user', content: reviewRequest(args.question, results) }];
+          const merged = workspace ? mergeTeamFiles(results) : null;
+          turns = [
+            ...allTurns.slice(0, -1),
+            { role: 'user', content: reviewRequest(args.question, results, merged ? { conflicts: merged.conflicts } : undefined) },
+          ];
           result = await drive(
             runRoutedChat({
               ...base,
@@ -527,6 +586,9 @@ export async function buildApp(options: AppOptions): Promise<FastifyInstance> {
             }),
           );
           routeReason = `a equipe dividiu em ${pieces.length} pedaços; o orquestrador revisou`;
+          if (workspace && merged) {
+            delivery = await deliverWork(workspace, args.question, results, merged.files, result.text, result.candidate.label);
+          }
         }
       }
 
@@ -543,7 +605,7 @@ export async function buildApp(options: AppOptions): Promise<FastifyInstance> {
         id: assistantMessageId,
         conversationId: args.conversationId,
         role: 'assistant',
-        content: text,
+        content: delivery ? `${text.trimEnd()}\n\n${delivery}` : text,
         provider: candidate.provider,
         model: candidate.model,
         tier: candidate.tier,
@@ -589,11 +651,28 @@ export async function buildApp(options: AppOptions): Promise<FastifyInstance> {
   }
 
   /** Um executor faz um pedaço, no modelo escolhido pelo peso. */
-  async function runWorker(provider: ProviderId, model: string, piece: DivisionPiece, signal: AbortSignal): Promise<string> {
-    const history = [{ role: 'user' as const, content: piece.prompt }];
+  async function runWorker(
+    provider: ProviderId,
+    model: string,
+    piece: DivisionPiece,
+    signal: AbortSignal,
+    project: ProjectInfo | null,
+  ): Promise<{ output: string; files?: FileEdit[] }> {
+    const attached = project
+      ? await readAtBase(project.root, project.head, [...new Set([...piece.reads, ...piece.writes])])
+      : undefined;
+    const history = [{ role: 'user' as const, content: workerPrompt(piece, attached) }];
     let text = '';
     if (isLocalProvider(provider)) {
-      for await (const chunk of fromLocal(provider, { model, system: WORKER_SYSTEM_PROMPT, history, signal })) text += chunk;
+      for await (const chunk of fromLocal(provider, {
+        model,
+        system: WORKER_SYSTEM_PROMPT,
+        history,
+        signal,
+        projectDir: project?.root,
+      })) {
+        text += chunk;
+      }
     } else {
       const apiKey = await secrets.get(provider);
       if (!apiKey) throw Object.assign(new Error('sem chave'), { statusCode: 401 });
@@ -609,7 +688,60 @@ export async function buildApp(options: AppOptions): Promise<FastifyInstance> {
       }
     }
     if (!text.trim()) throw new Error('Resposta vazia.');
-    return text.trim();
+    if (!project) return { output: text.trim() };
+
+    const { files } = parseFileBlocks(text);
+    // Pedaço que devia escrever e não escreveu nada falhou: outra IA tenta.
+    if (files.length === 0 && piece.writes.length > 0) throw new Error('não devolveu nenhum arquivo');
+    return { output: text.trim(), files };
+  }
+
+  /**
+   * Grava o trabalho da equipe (com as correções da revisão por cima) numa branch nova
+   * e devolve o texto que vai no fim da resposta. A pasta do usuário não é tocada.
+   */
+  async function deliverWork(
+    project: ProjectInfo,
+    question: string,
+    results: PieceResult[],
+    teamFiles: FileEdit[],
+    reviewText: string,
+    reviewer: string,
+  ): Promise<string> {
+    const fixes = parseFileBlocks(reviewText).files;
+    const final = new Map(teamFiles.map((f) => [f.path, f.content]));
+    for (const fix of fixes) final.set(fix.path, fix.content);
+    if (final.size === 0) return '**Nenhum arquivo foi escrito**, então nenhuma branch foi criada.';
+
+    const title = question.split('\n')[0]!.trim().slice(0, 60) || 'trabalho da equipe';
+    const credits = results
+      .filter((r) => r.output)
+      .map((r) => `- ${r.piece.title} (${r.label ?? 'equipe'})`)
+      .join('\n');
+    const message = `VibeForge: ${title}\n\nFeito pela equipe do VibeForge:\n${credits}\n\nRevisado por: ${reviewer}`;
+
+    try {
+      const done = await deliverToBranch({
+        root: project.root,
+        base: project.head,
+        files: [...final.entries()].map(([path, content]) => ({ path, content })),
+        message,
+        branchHint: title,
+        worktreesDir: options.worktreesDir ?? join(homedir(), '.vibeforge', 'worktrees'),
+      });
+      if (!done) return '**Os arquivos ficaram iguais aos do último commit**, então nenhuma branch foi criada.';
+      const list = done.changed.slice(0, 20).map((f) => `- \`${f}\``).join('\n');
+      const more = done.changed.length > 20 ? `\n- e mais ${done.changed.length - 20}` : '';
+      const refused = done.refused.length > 0 ? `\n\n${done.refused.length} arquivo(s) recusado(s) por segurança: ${done.refused.join('; ')}` : '';
+      return `---
+**Entregue na branch \`${done.branch}\`**, a partir do commit \`${done.base.slice(0, 7)}\`. ${done.changed.length} ${done.changed.length === 1 ? 'arquivo mudou' : 'arquivos mudaram'}:
+${list}${more}${refused}
+
+A sua pasta e a branch \`${project.branch}\` não foram alteradas. Para conferir: \`git diff ${project.branch}...${done.branch}\`. Para trazer: \`git merge ${done.branch}\`.`;
+    } catch (error) {
+      app.log.warn('falha ao entregar na branch');
+      return `**Não foi possível criar a branch:** ${error instanceof Error ? error.message : String(error)}. Os arquivos estão na resposta acima.`;
+    }
   }
 
   const WEIGHT_ORDER: Record<PieceWeight, number> = { forte: 0, media: 1, leve: 2 };
@@ -620,6 +752,7 @@ export async function buildApp(options: AppOptions): Promise<FastifyInstance> {
     workers: Worker[],
     send: (event: ChatStreamEvent) => void,
     signal: AbortSignal,
+    project: ProjectInfo | null,
   ): Promise<PieceResult[]> {
     const routing = await store.getRouting(LOCAL_ACTOR);
     const byProvider = new Map(workers.map((w) => [w.provider, w]));
@@ -628,7 +761,10 @@ export async function buildApp(options: AppOptions): Promise<FastifyInstance> {
       chooseModel({ provider, models: byProvider.get(provider)?.models ?? [] }, weight).model;
 
     const state = new Map<string, TeamPiece>(
-      pieces.map((p) => [p.id, { id: p.id, title: p.title, weight: p.weight, status: 'waiting', label: null, model: null, error: null }]),
+      pieces.map((p) => [
+        p.id,
+        { id: p.id, title: p.title, weight: p.weight, status: 'waiting', label: null, model: null, error: null, files: null },
+      ]),
     );
     send({ type: 'team', pieces: [...state.values()] });
     const update = (id: string, patch: Partial<TeamPiece>) => {
@@ -638,6 +774,7 @@ export async function buildApp(options: AppOptions): Promise<FastifyInstance> {
     };
 
     const results = new Map<string, PieceResult>();
+    const filesOf = new Map<string, FileEdit[]>();
     // Os pedaços mais pesados saem primeiro, e a primeira vaga é da executora mais forte.
     const tasks = [...pieces]
       .sort((a, b) => WEIGHT_ORDER[a.weight] - WEIGHT_ORDER[b.weight])
@@ -653,7 +790,8 @@ export async function buildApp(options: AppOptions): Promise<FastifyInstance> {
         const piece = byId.get(task.id)!;
         const model = modelFor(executor.provider, piece.weight);
         try {
-          const output = await runWorker(executor.provider, model, piece, taskSignal);
+          const { output, files } = await runWorker(executor.provider, model, piece, taskSignal, project);
+          if (files) filesOf.set(task.id, files);
           await store.recordUsage(LOCAL_ACTOR, { provider: executor.provider, model, tier: 'fast', outcome: 'answered' });
           return output;
         } catch (error) {
@@ -673,8 +811,9 @@ export async function buildApp(options: AppOptions): Promise<FastifyInstance> {
       } else if (event.type === 'task-retry') {
         update(piece.id, { status: 'retry', error: event.error });
       } else if (event.type === 'task-done') {
-        update(piece.id, { status: 'done', error: null });
-        results.set(piece.id, { piece, label: event.executor.label, output: event.output, error: null });
+        const files = filesOf.get(piece.id);
+        update(piece.id, { status: 'done', error: null, files: files ? files.length : null });
+        results.set(piece.id, { piece, label: event.executor.label, output: event.output, error: null, files });
       } else {
         update(piece.id, { status: 'failed', error: event.error });
         results.set(piece.id, { piece, label: null, output: null, error: event.error });

@@ -148,3 +148,19 @@ export const modelUsage = sqliteTable(
   },
   (t) => [index('usage_by_model').on(t.workspaceId, t.userId, t.provider, t.model)],
 );
+
+/** A pasta do projeto em que a equipe trabalha. Um projeto ativo por usuário. */
+export const projectSettings = sqliteTable(
+  'project_settings',
+  {
+    workspaceId: text('workspace_id')
+      .notNull()
+      .references(() => workspaces.id),
+    userId: text('user_id')
+      .notNull()
+      .references(() => users.id),
+    path: text('path').notNull(),
+    updatedAt: integer('updated_at', { mode: 'number' }).notNull(),
+  },
+  (t) => [primaryKey({ columns: [t.workspaceId, t.userId] })],
+);

@@ -1,6 +1,8 @@
 import { describe, expect, it } from 'vitest';
 import {
   DIVIDE_MARKER,
+  mergeTeamFiles,
+  workerPrompt,
   divisionInstructions,
   parseDivision,
   reviewRequest,
@@ -26,8 +28,8 @@ describe('parseDivision', () => {
       ]),
     );
     expect(pieces).toEqual([
-      { id: 'p1', title: 'Schema', prompt: 'Crie a tabela users', weight: 'leve' },
-      { id: 'p2', title: 'Rota', prompt: 'Crie POST /users', weight: 'media' },
+      { id: 'p1', title: 'Schema', prompt: 'Crie a tabela users', weight: 'leve', reads: [], writes: [] },
+      { id: 'p2', title: 'Rota', prompt: 'Crie POST /users', weight: 'media', reads: [], writes: [] },
     ]);
   });
 
@@ -70,7 +72,14 @@ describe('divisionInstructions', () => {
 });
 
 describe('reviewRequest', () => {
-  const piece = (id: string, title: string): DivisionPiece => ({ id, title, prompt: `faça ${title}`, weight: 'media' });
+  const piece = (id: string, title: string): DivisionPiece => ({
+    id,
+    title,
+    prompt: `faça ${title}`,
+    weight: 'media',
+    reads: [],
+    writes: [],
+  });
 
   it('mostra o pedido, cada resultado e quem fez', () => {
     const text = reviewRequest('crie o cadastro', [
@@ -165,5 +174,72 @@ describe('runRoutedChat com divisão', () => {
     const { shown, result } = await run(['[[DIVIDIR]] {}'], undefined);
     expect(shown).toBe('[[DIVIDIR]] {}');
     expect(result.division).toBeUndefined();
+  });
+});
+
+describe('modo projeto', () => {
+  const piece = (title: string, writes: string[] = [], reads: string[] = []): DivisionPiece => ({
+    id: title,
+    title,
+    prompt: `faça ${title}`,
+    weight: 'media',
+    reads,
+    writes,
+  });
+
+  it('o plano traz o que ler e o que escrever, com caminhos conferidos', () => {
+    const pieces = parseDivision(
+      JSON.stringify({
+        pedacos: [
+          { titulo: 'A', instrucao: 'a', ler: ['src/x.ts', '../fora.ts'], escrever: ['src/a.ts'] },
+          { titulo: 'B', instrucao: 'b', escrever: ['.git/config', 'src/b.ts'] },
+        ],
+      }),
+    );
+    expect(pieces![0]).toMatchObject({ reads: ['src/x.ts'], writes: ['src/a.ts'] });
+    expect(pieces![1]).toMatchObject({ reads: [], writes: ['src/b.ts'] });
+  });
+
+  it('as instruções listam os arquivos do projeto e pedem ler e escrever', () => {
+    const text = divisionInstructions(['Groq'], 6, { name: 'meu-app', files: ['src/app.ts', 'README.md'] });
+    expect(text).toContain('MODO PROJETO');
+    expect(text).toContain('"meu-app"');
+    expect(text).toContain('src/app.ts');
+    expect(text).toMatch(/Dois pedaços nunca podem escrever o mesmo arquivo/);
+  });
+
+  it('o executor recebe os arquivos atuais e o formato de resposta', () => {
+    const text = workerPrompt(piece('Rota', ['src/rota.ts'], ['src/app.ts']), [
+      { path: 'src/app.ts', content: 'export const app = 1;' },
+      { path: 'src/rota.ts', content: null },
+    ]);
+    expect(text).toContain('faça Rota');
+    expect(text).toContain('arquivo-atual=src/app.ts');
+    expect(text).toContain('export const app = 1;');
+    expect(text).toMatch(/src\/rota\.ts: ainda não existe/);
+    expect(text).toContain('FORMATO DOS ARQUIVOS');
+  });
+
+  it('sem projeto, o executor recebe só a instrução', () => {
+    expect(workerPrompt(piece('Rota'))).toBe('faça Rota');
+  });
+
+  it('junta os arquivos e aponta conflitos', () => {
+    const merged = mergeTeamFiles([
+      { piece: piece('A'), label: 'Groq', output: 'x', error: null, files: [{ path: 'a.ts', content: '1' }, { path: 'c.ts', content: 'A' }] },
+      { piece: piece('B'), label: 'Gemini', output: 'y', error: null, files: [{ path: 'b.ts', content: '2' }, { path: 'c.ts', content: 'B' }] },
+      { piece: piece('C'), label: null, output: null, error: 'falhou' },
+    ]);
+    expect(merged.files.map((f) => f.path).sort()).toEqual(['a.ts', 'b.ts', 'c.ts']);
+    expect(merged.conflicts).toEqual([{ path: 'c.ts', pieces: ['A', 'B'] }]);
+  });
+
+  it('a revisão no modo projeto explica como corrigir e exige resolver conflitos', () => {
+    const text = reviewRequest('x', [{ piece: piece('A'), label: 'Groq', output: 'ok', error: null }], {
+      conflicts: [{ path: 'c.ts', pieces: ['A', 'B'] }],
+    });
+    expect(text).toContain('MODO PROJETO');
+    expect(text).toMatch(/CONFLITOS/);
+    expect(text).toContain('c.ts (A, B)');
   });
 });

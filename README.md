@@ -72,6 +72,17 @@ Como isso é feito, e o que não pode mudar:
 
 Se um dia este app for distribuído a outras pessoas, essas quatro primeiras regras continuam valendo, cada usuário precisa entrar com a própria conta, e é preciso aceitar os Termos Comerciais da Anthropic. O nome e o logo do Claude Code também não podem virar nome nem marca deste produto: dá para dizer em texto simples que ele executa o Claude Code, e é o que esta documentação faz.
 
+## Equipe no seu projeto
+
+Em **Configurações → Projeto**, escolha a pasta de um repositório git. A partir daí:
+
+- O Inteligente lê o projeto (só lê) antes de responder ou de dividir um trabalho.
+- Quando ele divide, cada executor recebe os arquivos de que precisa e devolve os arquivos completos que criou ou alterou. **As IAs nunca gravam direto:** o VibeForge confere cada caminho e grava ele mesmo.
+- O Inteligente revisa, corrige o que for preciso e resolve os casos em que dois pedaços mexeram no mesmo arquivo.
+- O resultado vira uma **branch nova** (`vibeforge/...`), feita a partir do último commit, numa cópia separada do projeto. A sua pasta de trabalho e a sua branch atual **nunca** são alteradas. A resposta diz o nome da branch, os arquivos que mudaram e como conferir (`git diff`) e trazer (`git merge`).
+
+Proteções: nenhum caminho fora do projeto, nada dentro de `.git`, nenhum link simbólico seguido, e os hooks do repositório não rodam no commit do VibeForge. Mudanças que você ainda não commitou ficam de fora, porque a equipe parte do último commit.
+
 ## Segurança e privacidade
 
 - O servidor só aceita conexões do próprio computador (127.0.0.1) e confere o cabeçalho `Host`, o que bloqueia ataques de DNS rebinding.

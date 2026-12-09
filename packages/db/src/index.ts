@@ -234,6 +234,32 @@ export class Store {
 
   // ---------- Roteamento ----------
 
+  // ---------- Projeto ----------
+
+  async getProjectPath(actor: Actor): Promise<string | null> {
+    const rows = await this.db
+      .select({ path: schema.projectSettings.path })
+      .from(schema.projectSettings)
+      .where(owned(schema.projectSettings, actor))
+      .limit(1);
+    return rows[0]?.path ?? null;
+  }
+
+  async saveProjectPath(actor: Actor, path: string | null): Promise<void> {
+    if (path === null) {
+      await this.db.delete(schema.projectSettings).where(owned(schema.projectSettings, actor));
+      return;
+    }
+    const now = Date.now();
+    await this.db
+      .insert(schema.projectSettings)
+      .values({ workspaceId: actor.workspaceId, userId: actor.userId, path, updatedAt: now })
+      .onConflictDoUpdate({
+        target: [schema.projectSettings.workspaceId, schema.projectSettings.userId],
+        set: { path, updatedAt: now },
+      });
+  }
+
   async getRouting(actor: Actor): Promise<RoutingSettings> {
     const rows = await this.db
       .select({

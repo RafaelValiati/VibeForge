@@ -193,7 +193,8 @@ export function createCodexAdapter(cwd: string): LocalAgentAdapter {
         model: options.model,
         systemPrompt: options.system,
         history: options.history,
-        cwd,
+        // Com projeto escolhido, roda na pasta dele: continua em modo somente leitura.
+        cwd: options.projectDir ?? cwd,
         signal: options.signal,
       });
     },

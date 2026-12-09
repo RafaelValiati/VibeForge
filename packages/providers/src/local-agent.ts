@@ -20,6 +20,9 @@ import type { LocalAgentStatus } from '@vibeforge/shared';
 
 const BIN = 'claude';
 
+/** Ferramentas de leitura, liberadas só quando há um projeto escolhido pelo usuário. */
+const READ_TOOLS = ['Read', 'Glob', 'Grep'];
+
 /** Ferramentas desligadas no modo conversa: aqui ele responde, não mexe em arquivos. */
 const CHAT_DISALLOWED = [
   'Task',
@@ -142,8 +145,10 @@ export interface LocalAgentRun {
   model: string;
   systemPrompt: string;
   history: LocalTurn[];
-  /** Pasta em que o agente roda. Hoje é uma pasta vazia: o modo conversa não mexe em arquivos. */
+  /** Pasta em que o agente roda: uma pasta vazia, ou o projeto escolhido pelo usuário. */
   cwd: string;
+  /** Libera Read, Glob e Grep para ler o projeto. Escrever e executar continuam bloqueados. */
+  readProject?: boolean;
   signal: AbortSignal;
 }
 
@@ -199,7 +204,7 @@ export async function* streamLocalAgent(run: LocalAgentRun): AsyncGenerator<stri
     '--append-system-prompt',
     run.systemPrompt,
     '--disallowedTools',
-    ...CHAT_DISALLOWED,
+    ...(run.readProject ? CHAT_DISALLOWED.filter((t) => !READ_TOOLS.includes(t)) : CHAT_DISALLOWED),
     '--disable-slash-commands',
   ];
 
@@ -316,7 +321,14 @@ export async function* streamLocalAgent(run: LocalAgentRun): AsyncGenerator<stri
 /** O que o servidor usa para falar com o agente local. Trocável nos testes. */
 export interface LocalAgentAdapter {
   detect(): Promise<LocalAgentStatus>;
-  stream(options: { model: string; system: string; history: LocalTurn[]; signal: AbortSignal }): AsyncIterable<string>;
+  stream(options: {
+    model: string;
+    system: string;
+    history: LocalTurn[];
+    signal: AbortSignal;
+    /** Pasta do projeto, quando o usuário escolheu uma: o agente pode ler, nunca escrever. */
+    projectDir?: string;
+  }): AsyncIterable<string>;
 }
 
 export function createLocalAgentAdapter(cwd: string): LocalAgentAdapter {
@@ -340,7 +352,8 @@ export function createLocalAgentAdapter(cwd: string): LocalAgentAdapter {
         model: options.model,
         systemPrompt: options.system,
         history: options.history,
-        cwd,
+        cwd: options.projectDir ?? cwd,
+        readProject: Boolean(options.projectDir),
         signal: options.signal,
       });
     },
