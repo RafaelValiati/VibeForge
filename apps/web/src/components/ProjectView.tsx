@@ -10,9 +10,10 @@ import {
   Plus,
   Trash2,
   Undo2,
+  Wrench,
   X,
 } from 'lucide-react';
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import type { Conversation, MemoryMetrics, Operation, OperationDiff, ProjectOverview } from '@vibeforge/shared';
 import { api, type OperationResult } from '../api';
 
@@ -53,6 +54,8 @@ export function ProjectView(props: Props) {
   const [overview, setOverview] = useState<ProjectOverview | null>(null);
   const [operations, setOperations] = useState<Operation[] | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const onChangedRef = useRef(props.onChanged);
+  onChangedRef.current = props.onChanged;
 
   const load = useCallback(async () => {
     try {
@@ -60,6 +63,8 @@ export function ProjectView(props: Props) {
       setOverview(o);
       setOperations(ops);
       setError(null);
+      // Conferir o histórico pode achar entregas novas (branches antigas): a barra lateral acompanha.
+      onChangedRef.current();
     } catch (e) {
       setError((e as Error).message);
     }
@@ -118,8 +123,9 @@ export function ProjectView(props: Props) {
                 </p>
               ) : (
                 <>
-                  <MemoryPanel overview={overview} onChanged={changed} onOperations={() => void load()} />
                   <CheckPanel key={overview.project.id} overview={overview} onChanged={changed} />
+                  <AutoApplyPanel overview={overview} onChanged={changed} />
+                  <MemoryPanel overview={overview} onChanged={changed} onOperations={() => void load()} />
                 </>
               )}
             </aside>
@@ -367,22 +373,31 @@ function Deliveries({
 
 function OperationItem({ projectId, op, onResult }: { projectId: string; op: Operation; onResult: (r: OperationResult) => void }) {
   const [open, setOpen] = useState(false);
-  const [busy, setBusy] = useState<'apply' | 'undo' | 'discard' | null>(null);
+  const [busy, setBusy] = useState<'apply' | 'undo' | 'discard' | 'fix' | null>(null);
   const [confirm, setConfirm] = useState<'undo' | 'discard' | null>(null);
+  const [fixing, setFixing] = useState(false);
+  const [fixNote, setFixNote] = useState('');
   const [error, setError] = useState<string | null>(null);
   const status = STATUS[op.status];
   const facts = [
     KIND[op.kind],
     `${op.files} ${op.files === 1 ? 'arquivo' : 'arquivos'}`,
     op.check === 'passou' ? 'verificação passou' : op.check === 'falhou' ? 'verificação falhou' : null,
+    op.smartCalls > 0 ? `${op.smartCalls} ${op.smartCalls === 1 ? 'chamada' : 'chamadas'} do Claude` : null,
     when(op.createdAt),
   ].filter(Boolean);
 
-  const act = async (kind: 'apply' | 'undo' | 'discard') => {
+  const act = async (kind: 'apply' | 'undo' | 'discard' | 'fix') => {
     setBusy(kind);
     setError(null);
     setConfirm(null);
     try {
+      if (kind === 'fix') {
+        onResult(await api.fixOperation(projectId, op.id, fixNote.trim() || undefined));
+        setFixing(false);
+        setFixNote('');
+        return;
+      }
       const run = kind === 'apply' ? api.applyOperation : kind === 'undo' ? api.undoOperation : api.discardOperation;
       onResult(await run(projectId, op.id));
     } catch (e) {
@@ -425,6 +440,15 @@ function OperationItem({ projectId, op, onResult }: { projectId: string; op: Ope
             >
               <GitMerge size={14} />
               {busy === 'apply' ? 'Aplicando…' : 'Aplicar no projeto'}
+            </button>
+            <button
+              onClick={() => setFixing(!fixing)}
+              aria-expanded={fixing}
+              disabled={busy !== null}
+              className="inline-flex items-center gap-1.5 rounded-lg px-2.5 py-1.5 text-sm text-ink-300 transition hover:bg-ink-850 hover:text-ink-100 disabled:opacity-50"
+            >
+              <Wrench size={14} />
+              Consertar
             </button>
             {confirm === 'discard' ? (
               <span className="inline-flex items-center gap-1.5 text-sm text-ink-300">
@@ -473,12 +497,42 @@ function OperationItem({ projectId, op, onResult }: { projectId: string; op: Ope
         {op.branch && op.status === 'aguardando' && <code className="ml-auto truncate font-mono text-xs text-ink-600">{op.branch}</code>}
       </div>
 
+      {fixing && op.status === 'aguardando' && (
+        <form
+          className="mt-3 border-t border-ink-800 pt-3"
+          onSubmit={(e) => {
+            e.preventDefault();
+            void act('fix');
+          }}
+        >
+          <label htmlFor={`fix-${op.id}`} className="text-sm text-ink-300">
+            O que está errado? (opcional: sem nada, o Claude confere a entrega e a verificação)
+          </label>
+          <textarea
+            id={`fix-${op.id}`}
+            value={fixNote}
+            onChange={(e) => setFixNote(e.target.value)}
+            rows={2}
+            maxLength={2000}
+            placeholder="Ex.: o selo da sequência não aparece no celular"
+            className="mt-2 w-full resize-y rounded-xl border border-ink-700 bg-ink-950 px-3 py-2 text-sm placeholder:text-ink-600 focus:border-forge-500/60 focus:outline-none"
+          />
+          <button
+            type="submit"
+            disabled={busy !== null}
+            className="mt-2 rounded-lg border border-forge-500/50 px-3 py-1.5 text-sm text-forge-300 transition hover:bg-forge-500/10 disabled:opacity-50"
+          >
+            {busy === 'fix' ? 'O Claude está consertando…' : 'Pedir conserto'}
+          </button>
+          <p className="mt-1.5 text-xs text-ink-400">O conserto entra como mais um commit nesta entrega. Nada muda no seu projeto até você aplicar.</p>
+        </form>
+      )}
       {error && (
         <p role="alert" className="mt-3 rounded-lg border border-red-500/30 bg-red-500/10 px-3 py-2 text-sm text-red-200">
           {error}
         </p>
       )}
-      {open && <DiffView projectId={projectId} opId={op.id} />}
+      {open && <DiffView key={op.updatedAt} projectId={projectId} opId={op.id} />}
     </li>
   );
 }
@@ -701,6 +755,7 @@ function CheckPanel({ overview, onChanged }: { overview: ProjectOverview; onChan
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const on = Boolean(project.checkCommand);
+  const auto = !on && project.autoCheck ? status.autoCheckCommand : null;
 
   const save = async (value: string) => {
     setBusy(true);
@@ -714,17 +769,46 @@ function CheckPanel({ overview, onChanged }: { overview: ProjectOverview; onChan
     }
   };
 
+  const setAuto = async (value: boolean) => {
+    setBusy(true);
+    setError(null);
+    try {
+      onChanged(await api.updateProject(project.id, { autoCheck: value }));
+    } catch (e) {
+      setError((e as Error).message);
+    } finally {
+      setBusy(false);
+    }
+  };
+
   return (
     <section className="rounded-2xl border border-ink-800 p-4" aria-labelledby="check-title">
       <h2 id="check-title" className="flex items-center gap-2 font-medium text-ink-100">
         Verificação antes da revisão
-        <span className={`rounded-full px-2 py-0.5 text-xs ${on ? 'bg-emerald-400/10 text-emerald-300' : 'bg-ink-800 text-ink-400'}`}>
-          {on ? 'ligada' : 'desligada'}
+        <span className={`rounded-full px-2 py-0.5 text-xs ${on || auto ? 'bg-emerald-400/10 text-emerald-300' : 'bg-ink-800 text-ink-400'}`}>
+          {on ? 'ligada' : auto ? 'automática' : 'desligada'}
         </span>
       </h2>
+      {auto && (
+        <p className="mt-1 text-sm text-ink-300">
+          Sem um comando seu, o VibeForge roda sozinho <code className="font-mono text-xs text-steel-300">{auto}</code>: só confere os tipos, sem
+          executar o código do projeto.{' '}
+          <button onClick={() => void setAuto(false)} disabled={busy} className="text-ink-400 underline-offset-2 hover:text-ink-100 hover:underline">
+            Não rodar sozinho
+          </button>
+        </p>
+      )}
+      {!on && !project.autoCheck && (
+        <p className="mt-1 text-sm text-ink-400">
+          A checagem automática de tipos está desligada.{' '}
+          <button onClick={() => void setAuto(true)} disabled={busy} className="text-forge-300 underline-offset-2 hover:underline">
+            Voltar a rodar sozinha
+          </button>
+        </p>
+      )}
       <p className="mt-1 text-sm text-ink-400">
-        Roda na cópia do projeto depois que a equipe escreve. Se falhar, uma IA grátis tenta consertar antes do Claude revisar. Executa no
-        seu computador o código que as IAs escreveram: ligue só em projetos em que você confia.
+        Roda na cópia do projeto depois que a equipe escreve. Se falhar, as IAs grátis e depois o GPT tentam consertar antes do Claude. Um
+        comando seu (como testes) executa no seu computador o código que as IAs escreveram: use só em projetos em que você confia.
       </p>
       <form
         className="mt-3 space-y-2"
@@ -766,6 +850,58 @@ function CheckPanel({ overview, onChanged }: { overview: ProjectOverview; onChan
       </form>
       {!on && status.suggestedCheck && command === status.suggestedCheck && (
         <p className="mt-2 text-xs text-ink-400">Sugestão a partir do seu projeto. Confira antes de ligar.</p>
+      )}
+      {error && (
+        <p role="alert" className="mt-2 text-sm text-red-300">
+          {error}
+        </p>
+      )}
+    </section>
+  );
+}
+
+/** Entrega que passa em tudo entra sozinha na branch. Desligado até a pessoa ligar; Desfazer continua valendo. */
+function AutoApplyPanel({ overview, onChanged }: { overview: ProjectOverview; onChanged: (o: ProjectOverview) => void }) {
+  const { project, status } = overview;
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const hasCheck = Boolean(project.checkCommand || (project.autoCheck && status.autoCheckCommand));
+
+  const toggle = async () => {
+    setBusy(true);
+    setError(null);
+    try {
+      onChanged(await api.updateProject(project.id, { autoApply: !project.autoApply }));
+    } catch (e) {
+      setError((e as Error).message);
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  return (
+    <section className="rounded-2xl border border-ink-800 p-4" aria-labelledby="auto-apply-title">
+      <div className="flex items-center justify-between gap-3">
+        <h2 id="auto-apply-title" className="font-medium text-ink-100">
+          Aplicar sozinho
+        </h2>
+        <button
+          role="switch"
+          aria-checked={project.autoApply}
+          aria-labelledby="auto-apply-title"
+          onClick={() => void toggle()}
+          disabled={busy}
+          className={`relative h-6 w-11 shrink-0 rounded-full transition disabled:opacity-50 ${project.autoApply ? 'bg-forge-500' : 'bg-ink-700'}`}
+        >
+          <span className={`absolute top-0.5 h-5 w-5 rounded-full bg-ink-100 transition-all ${project.autoApply ? 'left-[22px]' : 'left-0.5'}`} />
+        </button>
+      </div>
+      <p className="mt-1 text-sm text-ink-400">
+        A entrega entra na sua branch sem esperar o seu clique, mas só quando a verificação passou e nenhum arquivo foi recusado. Dá para
+        desfazer em Entregas.
+      </p>
+      {project.autoApply && !hasCheck && (
+        <p className="mt-2 text-xs text-amber-300">Sem verificação neste projeto, nada é aplicado sozinho. Ligue a verificação acima.</p>
       )}
       {error && (
         <p role="alert" className="mt-2 text-sm text-red-300">

@@ -459,6 +459,8 @@ export class Store {
       path: p.path,
       origin: p.origin,
       checkCommand: p.checkCommand,
+      autoCheck: p.autoCheck,
+      autoApply: p.autoApply,
       createdAt: p.createdAt,
       openedAt: p.openedAt,
       // Nome da tabela por extenso: dentro da subconsulta, uma coluna sem tabela seria a da subconsulta.
@@ -522,10 +524,16 @@ export class Store {
     return (await this.getProject(actor, id))!;
   }
 
-  async updateProject(actor: Actor, id: string, patch: { name?: string; checkCommand?: string | null }): Promise<void> {
+  async updateProject(
+    actor: Actor,
+    id: string,
+    patch: { name?: string; checkCommand?: string | null; autoCheck?: boolean; autoApply?: boolean },
+  ): Promise<void> {
     const set: Partial<typeof schema.projects.$inferInsert> = { updatedAt: Date.now() };
     if (patch.name !== undefined) set.name = patch.name;
     if (patch.checkCommand !== undefined) set.checkCommand = patch.checkCommand;
+    if (patch.autoCheck !== undefined) set.autoCheck = patch.autoCheck;
+    if (patch.autoApply !== undefined) set.autoApply = patch.autoApply;
     await this.db.update(schema.projects).set(set).where(and(owned(schema.projects, actor), eq(schema.projects.id, id)));
   }
 
@@ -583,6 +591,7 @@ export class Store {
       status: o.status,
       target: o.target,
       note: o.note,
+      smartCalls: o.smartCalls,
       createdAt: o.createdAt,
       updatedAt: o.updatedAt,
       base: o.base,
@@ -605,6 +614,7 @@ export class Store {
       files: number;
       check?: 'passou' | 'falhou' | null;
       note?: string | null;
+      smartCalls?: number;
       createdAt?: number;
     },
   ): Promise<OperationRow> {
@@ -625,6 +635,7 @@ export class Store {
       check: input.check ?? null,
       status: 'aguardando',
       note: input.note ?? null,
+      smartCalls: input.smartCalls ?? 0,
       createdAt: input.createdAt ?? now,
       updatedAt: now,
     });
@@ -659,6 +670,9 @@ export class Store {
       mergeCommit?: string | null;
       revertCommit?: string | null;
       note?: string | null;
+      files?: number;
+      check?: 'passou' | 'falhou' | null;
+      smartCalls?: number;
     },
   ): Promise<void> {
     await this.db

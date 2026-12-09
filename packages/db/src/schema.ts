@@ -42,6 +42,10 @@ export const projects = sqliteTable(
     origin: text('origin', { enum: ['pasta', 'copia', 'github', 'novo'] }).notNull().default('pasta'),
     /** Comando que confere o trabalho da equipe antes da revisão. Null: verificação desligada. */
     checkCommand: text('check_command'),
+    /** Sem comando escolhido, usa sozinho uma checagem que só confere tipos (não executa o projeto). */
+    autoCheck: integer('auto_check', { mode: 'boolean' }).notNull().default(true),
+    /** Entrega que passa em tudo entra sozinha na branch do usuário (com desfazer). */
+    autoApply: integer('auto_apply', { mode: 'boolean' }).notNull().default(false),
     createdAt: createdAt(),
     updatedAt: integer('updated_at', { mode: 'number' }).notNull(),
     /** Última vez que uma sessão do projeto foi usada: ordena a lista. */
@@ -106,6 +110,8 @@ export const operations = sqliteTable(
     revertCommit: text('revert_commit'),
     /** Uma frase sobre o que aconteceu por último, em linguagem simples. */
     note: text('note'),
+    /** Quantas vezes o Claude (o Inteligente) foi chamado para esta entrega. */
+    smartCalls: integer('smart_calls').notNull().default(0),
     createdAt: createdAt(),
     updatedAt: integer('updated_at', { mode: 'number' }).notNull(),
   },

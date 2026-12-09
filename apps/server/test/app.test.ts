@@ -1246,11 +1246,160 @@ describe('ponto de partida, apagar e verificação', () => {
     expect(existsSync(join(repo, 'LEGADO.md'))).toBe(true);
   });
 
+  it('resposta cortada no meio não vira arquivo: outro executor refaz o pedaço', async () => {
+    await setup();
+    const cut = `${fence}ts arquivo=src/rota.ts\nexport const rota = 'pela met`;
+    const good = both("export const rota = 'inteira';");
+    // Quem pegar primeiro devolve cortado; a segunda tentativa (na outra IA) vem inteira.
+    let first = true;
+    const flaky = () =>
+      new MockLanguageModelV4({
+        doStream: async (call) => {
+          const answer = first ? cut : good;
+          first = false;
+          return (streamingModel([answer]) as unknown as { doStream: (c: unknown) => unknown }).doStream(call) as never;
+        },
+      });
+    models.groq = flaky();
+    models.gemini = worker(good);
+    const events = await ask();
+    expect(events.some((e) => e.type === 'piece' && e.piece.status === 'retry' && /cortado/.test(e.piece.error ?? ''))).toBe(true);
+    const branch = branchOf(finalText(events));
+    expect(git('show', `${branch}:src/rota.ts`)).toBe("export const rota = 'inteira';");
+  });
+
+  it('executor devolve trocas num arquivo que já existe, e o forge aplica', async () => {
+    await setup();
+    const troca = `${fence}trocar arquivo=src/app.ts\n<<<<<<< PROCURAR\nexport const versao = 1;\n=======\nexport const versao = 2;\n>>>>>>> FIM\n${fence}`;
+    // Cada pedaço devolve só o seu: a rota troca uma linha do app.ts, a limpeza apaga o legado.
+    const byPiece = () =>
+      new MockLanguageModelV4({
+        doStream: async (call) => {
+          const answer = JSON.stringify(call.prompt).includes('Crie a rota') ? troca : erase('LEGADO.md');
+          return (streamingModel([answer]) as unknown as { doStream: (c: unknown) => unknown }).doStream(call) as never;
+        },
+      });
+    models.groq = byPiece();
+    models.gemini = byPiece();
+    const branch = branchOf(finalText(await ask()));
+    expect(git('show', `${branch}:src/app.ts`)).toBe('export const versao = 2;');
+  });
+
+  it('arquivo grande que volta pela metade é recusado antes da revisão', async () => {
+    const big = Array.from({ length: 100 }, (_, i) => `export const v${i} = ${i};`).join('\n');
+    writeFileSync(join(repo, 'src', 'rota.ts'), `${big}\n`);
+    git('add', '-A');
+    git('commit', '-q', '-m', 'rota grande');
+    await setup();
+    const half = both(big.split('\n').slice(0, 30).join('\n'));
+    models.groq = worker(half);
+    models.gemini = worker(half);
+    const events = await ask();
+    expect(events.some((e) => e.type === 'piece' && /encolheu de 101 para 31 linhas/.test(e.piece.error ?? ''))).toBe(true);
+    // A revisão é avisada de que o pedaço falhou, e a pasta segue intacta.
+    expect(readFileSync(join(repo, 'src', 'rota.ts'), 'utf8')).toBe(`${big}\n`);
+  });
+
+  it('a revisão manda um pedaço de volta com a crítica, a equipe refaz na mesma cópia, e as chamadas são contadas', async () => {
+    const calls: string[] = [];
+    localAgent.stream = async function* (options) {
+      const last = options.history.at(-1)?.content ?? '';
+      calls.push(last);
+      if (calls.length === 1) yield `[[DIVIDIR]]${plan}`;
+      else if (calls.length === 2)
+        yield `[[DIVIDIR]]${JSON.stringify({ pedacos: [{ titulo: 'Rota', instrucao: 'Refaça: a rota precisa se chamar rotaNova', pronto: 'exporta rotaNova', escrever: ['src/rota.ts'] }] })}`;
+      else yield 'Agora sim.';
+    };
+    for (const [id, model] of [
+      ['groq', 'llama-3.1-8b-instant'],
+      ['gemini', 'gemini-3.8-flash'],
+    ] as const) {
+      await app.inject({ method: 'PUT', url: `/api/providers/${id}`, headers: auth, payload: { enabled: true, model, apiKey: 'chave' } });
+    }
+    await app.inject({ method: 'PUT', url: '/api/providers/claude-code', headers: auth, payload: { enabled: true, model: 'sonnet' } });
+    await useProjectPath(repo);
+    const prompts: string[] = [];
+    const answer = (text: string) => (text.includes('rotaNova') ? block('src/rota.ts', 'export const rotaNova = 1;') : both("export const rota = 'velha';"));
+    const smart = () =>
+      new MockLanguageModelV4({
+        doStream: async (call) => {
+          const text = JSON.stringify(call.prompt);
+          prompts.push(text);
+          return (streamingModel([answer(text)]) as unknown as { doStream: (c: unknown) => unknown }).doStream(call) as never;
+        },
+      });
+    models.groq = smart();
+    models.gemini = smart();
+    const events = await ask();
+    expect(events.some((e) => e.type === 'notice' && /mandou 1 pedaço de volta/.test(e.message))).toBe(true);
+    // Na volta, o executor viu o arquivo como a equipe tinha deixado.
+    expect(prompts.some((p) => p.includes('rotaNova') && p.includes("rota = 'velha'"))).toBe(true);
+    const text = finalText(events);
+    expect(git('show', `${branchOf(text)}:src/rota.ts`)).toBe('export const rotaNova = 1;');
+    // Plano, revisão, revisão de novo.
+    expect(text).toContain('Chamadas do Inteligente nesta entrega: 3');
+    // A revisão leu o diff, não as respostas inteiras dos executores.
+    expect(calls[1]).toContain('O QUE A EQUIPE MUDOU NO PROJETO');
+    const [op] = (await app.inject({ url: projectUrl('/operations'), headers: auth })).json();
+    expect(op.smartCalls).toBe(3);
+  });
+
+  it('com "aplicar sozinho" ligado e tudo passando, a entrega entra na branch do usuário', async () => {
+    await setup();
+    await app.inject({ method: 'PATCH', url: projectUrl(), headers: auth, payload: { checkCommand: 'git --version', autoApply: true } });
+    models.groq = worker(both("export const rota = 'r';"));
+    models.gemini = worker(both("export const rota = 'r';"));
+    const text = finalText(await ask());
+    expect(text).toMatch(/\*\*Aplicada sozinha\*\* na branch `main`/);
+    expect(readFileSync(join(repo, 'src', 'rota.ts'), 'utf8')).toBe("export const rota = 'r';\n");
+    const [op] = (await app.inject({ url: projectUrl('/operations'), headers: auth })).json();
+    expect(op.status).toBe('aplicada');
+  });
+
+  it('"aplicar sozinho" não aplica sem verificação que passou', async () => {
+    await setup();
+    await app.inject({ method: 'PATCH', url: projectUrl(), headers: auth, payload: { autoApply: true } });
+    models.groq = worker(both("export const rota = 'r';"));
+    models.gemini = worker(both("export const rota = 'r';"));
+    expect(finalText(await ask())).toMatch(/Não apliquei sozinho/);
+    expect(existsSync(join(repo, 'src', 'rota.ts'))).toBe(false);
+  });
+
+  it('Consertar: o Claude devolve trocas e elas entram como mais um commit na mesma branch', async () => {
+    await setup();
+    models.groq = worker(both("export const rota = 'quebrada';"));
+    models.gemini = worker(both("export const rota = 'quebrada';"));
+    const branch = branchOf(finalText(await ask()));
+    const [op] = (await app.inject({ url: projectUrl('/operations'), headers: auth })).json();
+    let seen = '';
+    localAgent.stream = async function* (options) {
+      seen = options.history.at(-1)?.content ?? '';
+      yield `Troquei o valor.\n${fence}trocar arquivo=src/rota.ts\n<<<<<<< PROCURAR\nexport const rota = 'quebrada';\n=======\nexport const rota = 'certa';\n>>>>>>> FIM\n${fence}`;
+    };
+    const res = await app.inject({ method: 'POST', url: projectUrl(`/operations/${op.id}/fix`), headers: auth, payload: { note: 'o valor está errado' } });
+    expect(res.statusCode).toBe(200);
+    expect(seen).toContain('o valor está errado');
+    expect(seen).toContain("+export const rota = 'quebrada';");
+    expect(git('show', `${branch}:src/rota.ts`)).toBe("export const rota = 'certa';");
+    expect(res.json().operation).toMatchObject({ status: 'aguardando', smartCalls: op.smartCalls + 1, note: expect.stringMatching(/Consertada por/) });
+  });
+
+  it('a checagem só de tipos liga sozinha; script que executa outra coisa não', async () => {
+    await useProjectPath(repo);
+    writeFileSync(join(repo, 'package.json'), JSON.stringify({ scripts: { check: 'tsc --noEmit' } }));
+    expect((await app.inject({ url: projectUrl(), headers: auth })).json().status.autoCheckCommand).toBe('npm run check');
+    writeFileSync(join(repo, 'package.json'), JSON.stringify({ scripts: { check: 'node apaga-tudo.js' } }));
+    expect((await app.inject({ url: projectUrl(), headers: auth })).json().status.autoCheckCommand).toBeNull();
+    writeFileSync(join(repo, 'package.json'), JSON.stringify({ scripts: { check: 'tsc --noEmit' } }));
+    await app.inject({ method: 'PATCH', url: projectUrl(), headers: auth, payload: { autoCheck: false } });
+    expect((await app.inject({ url: projectUrl(), headers: auth })).json().status.autoCheckCommand).toBeNull();
+  });
+
   it('sem comando, a entrega avisa que a verificação está desligada', async () => {
     await setup();
     models.groq = worker(both('x'));
     models.gemini = worker(both('x'));
-    expect(finalText(await ask())).toMatch(/verificação está desligada/);
+    expect(finalText(await ask())).toMatch(/Ligue a verificação na tela do projeto/);
   });
 
   it('verificação que passa vai para a revisão e para a entrega', async () => {

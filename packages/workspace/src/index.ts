@@ -3,7 +3,7 @@ import { randomBytes } from 'node:crypto';
 import { cp, lstat, mkdir, readFile, readdir, realpath, rename, rm, stat, symlink, unlink, writeFile } from 'node:fs/promises';
 import { basename, dirname, join, parse, sep } from 'node:path';
 import { homedir, platform } from 'node:os';
-import { CODE_FILE, MAX_FILE_CHARS, MEMORY_PATH, extractSymbols, normalizeProjectPath, type FileEdit, type FileSymbols } from '@vibeforge/core';
+import { CODE_FILE, MAX_FILE_CHARS, MEMORY_PATH, applyReplacements, extractSymbols, normalizeProjectPath, shrinkProblem, type FileEdit, type FileSymbols } from '@vibeforge/core';
 
 /**
  * Tudo o que o VibeForge faz no repositório do usuário passa por aqui.
@@ -630,6 +630,20 @@ export class Workbench {
     readonly base: string,
   ) {}
 
+  /**
+   * Reabre uma entrega que já existe, para consertar: a cópia nasce na branch dela,
+   * e o que for feito entra como mais um commit. A branch nunca é apagada no fim.
+   */
+  static async resume(options: { root: string; branch: string; base: string; worktreesDir: string }): Promise<Workbench> {
+    await mkdir(options.worktreesDir, { recursive: true });
+    const dir = join(options.worktreesDir, `wt-${randomBytes(6).toString('hex')}`);
+    const added = await git(options.root, ['worktree', 'add', '--quiet', dir, options.branch]);
+    if (added.code !== 0) throw new Error(`não foi possível abrir a entrega: ${added.stderr.trim()}`);
+    const bench = new Workbench(options.root, dir, options.branch, options.base);
+    bench.committed = true;
+    return bench;
+  }
+
   static async open(options: { root: string; base: string; branchHint: string; worktreesDir: string }): Promise<Workbench> {
     await mkdir(options.worktreesDir, { recursive: true });
     const dir = join(options.worktreesDir, `wt-${randomBytes(6).toString('hex')}`);
@@ -639,20 +653,66 @@ export class Workbench {
     return new Workbench(options.root, dir, branch, options.base);
   }
 
-  /** Grava e apaga, conferindo cada caminho. O que for recusado volta com o motivo. */
+  /**
+   * Grava, troca e apaga, conferindo cada caminho. Antes de gravar, as checagens sem IA:
+   * troca que não acha o trecho e arquivo que encolhe sem motivo são recusados, com o motivo.
+   */
   async apply(edits: FileEdit[]): Promise<{ written: string[]; deleted: string[]; refused: string[] }> {
     const written: string[] = [];
     const deleted: string[] = [];
     const refused: string[] = [];
     for (const edit of edits) {
       try {
-        if (edit.delete) deleted.push(await safeDelete(this.dir, edit.path));
-        else written.push(await safeWrite(this.dir, edit.path, edit.content));
+        if (edit.delete) {
+          deleted.push(await safeDelete(this.dir, edit.path));
+          continue;
+        }
+        const current = await this.current(edit.path);
+        if (edit.replacements) {
+          if (current === null) throw new Error(`${edit.path}: não existe para trocar`);
+          const result = applyReplacements(current, edit.replacements);
+          if ('error' in result) throw new Error(`${edit.path}: ${result.error}`);
+          written.push(await safeWrite(this.dir, edit.path, result.text));
+          continue;
+        }
+        const shrink = current !== null && !edit.allowShrink ? shrinkProblem(current, edit.content) : null;
+        if (shrink) throw new Error(`${edit.path}: ${shrink}`);
+        written.push(await safeWrite(this.dir, edit.path, edit.content));
       } catch (error) {
         refused.push(error instanceof Error ? error.message : String(error));
       }
     }
     return { written, deleted, refused };
+  }
+
+  /** O arquivo como está agora na cópia. Null: não existe (ou não é arquivo comum). */
+  private async current(rawPath: string): Promise<string | null> {
+    const path = normalizeProjectPath(rawPath);
+    if (!path) return null;
+    const target = join(this.dir, ...path.split('/'));
+    const info = await lstat(target).catch(() => null);
+    if (!info?.isFile()) return null;
+    return readFile(target, 'utf8');
+  }
+
+  /** O que mudou desde o ponto de partida, como diff, com teto (é o que a revisão lê). */
+  async diff(maxChars = 30_000, perFile = 8_000): Promise<string> {
+    await git(this.dir, ['add', '-A']);
+    const names = (await git(this.dir, ['-c', 'core.quotepath=false', 'diff', '--cached', '--name-only', this.base])).stdout.split('\n').filter(Boolean);
+    const parts: string[] = [];
+    let used = 0;
+    for (const name of names) {
+      const raw = (await git(this.dir, ['-c', 'core.quotepath=false', 'diff', '--cached', '-U3', this.base, '--', name])).stdout;
+      const room = Math.min(perFile, maxChars - used);
+      if (room <= 200) {
+        parts.push(`(… e mais ${names.length - parts.length} arquivo(s) que não couberam)`);
+        break;
+      }
+      const piece = raw.length > room ? `${raw.slice(0, room)}\n[… diff de ${name} cortado]` : raw;
+      parts.push(piece);
+      used += piece.length;
+    }
+    return parts.join('\n');
   }
 
   /** Arquivos que mudaram em relação ao ponto de partida (criados, alterados ou apagados). */
@@ -802,6 +862,36 @@ export async function deliverToBranch(options: {
   } finally {
     await bench.close();
   }
+}
+
+/**
+ * Verificação que dá para ligar sozinha: só checa tipos ou compila, sem executar o
+ * código do projeto. Um script do package.json só vale se o conteúdo dele for um
+ * desses comandos, sozinho (o nome "check" não basta: ele pode rodar qualquer coisa).
+ */
+export async function safeCheckCommand(root: string): Promise<string | null> {
+  const has = async (name: string) => Boolean(await stat(join(root, name)).catch(() => null));
+  const pkgText = await readFile(join(root, 'package.json'), 'utf8').catch(() => null);
+  if (pkgText) {
+    let scripts: Record<string, string> = {};
+    try {
+      scripts = (JSON.parse(pkgText) as { scripts?: Record<string, string> }).scripts ?? {};
+    } catch {
+      scripts = {};
+    }
+    const pm = (await has('pnpm-lock.yaml')) ? 'pnpm' : (await has('yarn.lock')) ? 'yarn' : (await has('bun.lockb')) || (await has('bun.lock')) ? 'bun' : 'npm';
+    const typesOnly = /^\s*(?:tsc|vue-tsc|svelte-check|astro\s+check)(?:\s+[-\w.=/:]+)*\s*$/;
+    for (const name of ['typecheck', 'type-check', 'check', 'check-types', 'types', 'tsc']) {
+      const body = scripts[name];
+      if (body && typesOnly.test(body)) return pm === 'npm' ? `npm run ${name}` : `${pm} run ${name}`;
+    }
+    if ((await has('tsconfig.json')) && (await has(join('node_modules', '.bin', platform() === 'win32' ? 'tsc.cmd' : 'tsc')))) {
+      return 'npx --no-install tsc --noEmit';
+    }
+    return null;
+  }
+  if (await has('go.mod')) return 'go vet ./...';
+  return null;
 }
 
 /**

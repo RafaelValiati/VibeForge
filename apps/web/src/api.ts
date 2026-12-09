@@ -81,7 +81,7 @@ export const api = {
   listProjects: () => request<Project[]>('/api/projects'),
   createProject: (input: CreateProjectInput) => post<Project>('/api/projects', input),
   getProject: (id: string) => request<ProjectOverview>(project(id)),
-  updateProject: (id: string, patch: { name?: string; checkCommand?: string }) =>
+  updateProject: (id: string, patch: { name?: string; checkCommand?: string; autoCheck?: boolean; autoApply?: boolean }) =>
     request<ProjectOverview>(project(id), { method: 'PATCH', body: JSON.stringify(patch) }),
   deleteProject: (id: string) => request<{ ok: true }>(project(id), { method: 'DELETE' }),
   openFolder: (id: string) => post<{ ok: true }>(project(id, '/open-folder')),
@@ -108,6 +108,9 @@ export const api = {
   applyOperation: (id: string, op: string) => post<OperationResult>(project(id, `/operations/${encodeURIComponent(op)}/apply`)),
   undoOperation: (id: string, op: string) => post<OperationResult>(project(id, `/operations/${encodeURIComponent(op)}/undo`)),
   discardOperation: (id: string, op: string) => post<OperationResult>(project(id, `/operations/${encodeURIComponent(op)}/discard`)),
+  /** O Claude conserta a entrega: mais um commit na mesma branch. */
+  fixOperation: (id: string, op: string, note?: string) =>
+    post<OperationResult>(project(id, `/operations/${encodeURIComponent(op)}/fix`), note ? { note } : {}),
 
   // ---------- Anexos ----------
 

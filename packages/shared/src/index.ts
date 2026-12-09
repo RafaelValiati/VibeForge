@@ -264,6 +264,8 @@ export interface ProjectStatus {
   checkCommand: string | null;
   /** O que o VibeForge sugere, olhando o projeto. Só uma sugestão: quem liga é o usuário. */
   suggestedCheck: string | null;
+  /** A checagem só de tipos que roda sozinha quando não há comando escolhido. Null: nenhuma segura. */
+  autoCheckCommand: string | null;
   /** A memória do projeto (.vibeforge/memoria.md). Null quando a pasta não está acessível. */
   memory: {
     exists: boolean;
@@ -347,6 +349,10 @@ export interface Project {
   path: string;
   origin: ProjectOrigin;
   checkCommand: string | null;
+  /** Sem comando escolhido, usa sozinho uma checagem só de tipos. */
+  autoCheck: boolean;
+  /** Entrega que passa em tudo entra sozinha na branch (com desfazer). */
+  autoApply: boolean;
   createdAt: number;
   openedAt: number;
   /** Entregas da equipe esperando você aplicar ou descartar. */
@@ -381,7 +387,12 @@ export const updateProjectSchema = z.object({
   name: projectName.optional(),
   /** Vazio desliga a verificação. */
   checkCommand: z.string().trim().max(500).optional(),
+  autoCheck: z.boolean().optional(),
+  autoApply: z.boolean().optional(),
 });
+
+/** "Consertar" numa entrega: o que a pessoa viu de errado (opcional). */
+export const fixOperationSchema = z.object({ note: z.string().trim().max(2_000).optional() });
 
 export const OPERATION_KINDS = ['entrega', 'memoria', 'antiga'] as const;
 export const OPERATION_STATUSES = ['aguardando', 'aplicada', 'desfeita', 'descartada'] as const;
@@ -402,6 +413,8 @@ export interface Operation {
   /** Branch do usuário em que foi aplicada. */
   target: string | null;
   note: string | null;
+  /** Quantas vezes o Claude foi chamado para esta entrega. */
+  smartCalls: number;
   createdAt: number;
   updatedAt: number;
 }

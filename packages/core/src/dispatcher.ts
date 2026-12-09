@@ -30,6 +30,8 @@ export interface DispatchOptions {
   signal: AbortSignal;
   /** Tentativas por pedaço, cada uma numa IA diferente. */
   maxAttempts?: number;
+  /** Quem pode pegar o pedaço (por exemplo: pedaço forte só no executor forte). Ninguém pode: qualquer um. */
+  canRun?: (task: DispatchTask, executor: Executor) => boolean;
 }
 
 export const DEFAULT_WORKERS = 3;
@@ -75,7 +77,9 @@ export async function* runTasks(options: DispatchOptions): AsyncGenerator<Dispat
       const task = tasks[index]!;
 
       // A IA dona da vaga tenta primeiro; se falhar, outra assume o mesmo pedaço.
-      const order = [owner, ...executors.filter((e) => key(e) !== key(owner))].slice(0, maxAttempts);
+      const everyone = [owner, ...executors.filter((e) => key(e) !== key(owner))];
+      const allowed = options.canRun ? everyone.filter((e) => options.canRun!(task, e)) : everyone;
+      const order = (allowed.length > 0 ? allowed : everyone).slice(0, maxAttempts);
       let lastError = 'não foi possível executar';
 
       for (let attempt = 0; attempt < order.length; attempt += 1) {

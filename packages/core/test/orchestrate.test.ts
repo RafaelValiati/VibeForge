@@ -7,6 +7,7 @@ import {
   divisionInstructions,
   parseDivision,
   reviewRequest,
+  proseOf,
   type DivisionPiece,
 } from '../src/orchestrate.js';
 import {
@@ -29,8 +30,8 @@ describe('parseDivision', () => {
       ]),
     );
     expect(pieces).toEqual([
-      { id: 'p1', title: 'Schema', prompt: 'Crie a tabela users', weight: 'leve', reads: [], writes: [] },
-      { id: 'p2', title: 'Rota', prompt: 'Crie POST /users', weight: 'media', reads: [], writes: [] },
+      { id: 'p1', title: 'Schema', prompt: 'Crie a tabela users', weight: 'leve', reads: [], writes: [], done: null, contract: null },
+      { id: 'p2', title: 'Rota', prompt: 'Crie POST /users', weight: 'media', reads: [], writes: [], done: null, contract: null },
     ]);
   });
 
@@ -74,6 +75,8 @@ describe('divisionInstructions', () => {
 
 describe('reviewRequest', () => {
   const piece = (id: string, title: string): DivisionPiece => ({
+    done: null,
+    contract: null,
     id,
     title,
     prompt: `faça ${title}`,
@@ -180,6 +183,8 @@ describe('runRoutedChat com divisão', () => {
 
 describe('modo projeto', () => {
   const piece = (title: string, writes: string[] = [], reads: string[] = []): DivisionPiece => ({
+    done: null,
+    contract: null,
     id: title,
     title,
     prompt: `faça ${title}`,
@@ -246,7 +251,7 @@ describe('modo projeto', () => {
 });
 
 describe('verificação', () => {
-  const piece: DivisionPiece = { id: 'p1', title: 'A', prompt: 'a', weight: 'media', reads: [], writes: [] };
+  const piece: DivisionPiece = { id: 'p1', title: 'A', prompt: 'a', weight: 'media', reads: [], writes: [], done: null, contract: null };
   const check = { command: 'pnpm test', ok: false, output: 'FAIL src/a.test.ts: esperado 2, veio 3', repairs: 2 };
 
   it('o conserto recebe o comando, a saída e os arquivos atuais', () => {
@@ -273,5 +278,56 @@ describe('verificação', () => {
       check: { ...check, ok: true, repairs: 0 },
     });
     expect(text).toMatch(/`pnpm test` passou\. Não quebre/);
+  });
+});
+
+describe('esteira de qualidade', () => {
+  const raw = `{"contrato":"type Dia = { data: string; feito: boolean }\\nexport function sequencia(dias: Dia[]): number","pedacos":[
+    {"titulo":"Selo","instrucao":"Crie o selo","pronto":"mostra 0 como 'Comece hoje'","peso":"media","escrever":["src/Selo.tsx"]},
+    {"titulo":"Testes","instrucao":"Teste sequencia()","pronto":"cobre lista vazia","peso":"leve","escrever":["tests/seq.test.ts"]}]}`;
+
+  it('o plano traz o contrato para todos e o critério de pronto de cada pedaço', () => {
+    const pieces = parseDivision(raw)!;
+    expect(pieces.map((p) => p.done)).toEqual(["mostra 0 como 'Comece hoje'", 'cobre lista vazia']);
+    expect(pieces.every((p) => p.contract?.includes('sequencia(dias: Dia[])'))).toBe(true);
+    const prompt = workerPrompt({ ...pieces[0]!, critique: 'o selo sumia no fundo escuro' }, []);
+    expect(prompt).toContain('CONTRATO');
+    expect(prompt).toContain('PRONTO QUANDO');
+    expect(prompt).toContain('A REVISÃO PEDIU PARA REFAZER');
+    expect(prompt).toContain('trocar arquivo=');
+  });
+
+  it('a revisão aceita um pedaço só para refazer', () => {
+    const one = '{"pedacos":[{"titulo":"Selo","instrucao":"refaça"}]}';
+    expect(parseDivision(one)).toBeNull();
+    expect(parseDivision(one, 6, 1)).toHaveLength(1);
+  });
+
+  it('trocas de pedaços diferentes no mesmo arquivo somam, sem conflito', () => {
+    const p = (title: string) => ({ id: title, title, prompt: '', weight: 'media' as const, reads: [], writes: [], done: null, contract: null });
+    const merged = mergeTeamFiles([
+      { piece: p('A'), label: 'Groq', output: 'x', error: null, files: [{ path: 'src/App.tsx', content: '', replacements: [{ search: 'a', replace: 'b' }] }] },
+      { piece: p('B'), label: 'Gemini', output: 'x', error: null, files: [{ path: 'src/App.tsx', content: '', replacements: [{ search: 'c', replace: 'd' }] }] },
+    ]);
+    expect(merged.conflicts).toEqual([]);
+    expect(merged.files[0]!.replacements).toHaveLength(2);
+  });
+
+  it('revisão pelo diff: o Claude lê o que mudou e o recado, não o código das respostas', () => {
+    const p = { id: 'p1', title: 'Selo', prompt: 'Crie o selo', weight: 'media' as const, reads: [], writes: [], done: 'aparece', contract: null };
+    const output = 'Fiz o selo.\n```tsx arquivo=src/Selo.tsx\nexport const CODIGO_GIGANTE = 1;\n```';
+    const text = reviewRequest('faça o selo', [{ piece: p, label: 'Groq', output, error: null, files: [{ path: 'src/Selo.tsx', content: 'x' }] }], {
+      conflicts: [],
+      diff: '+export const Selo = 1;',
+      refused: ['src/App.tsx (cortado: o bloco não fechou)'],
+    });
+    expect(text).toContain('Recado do executor: Fiz o selo.');
+    expect(text).toContain('+export const Selo = 1;');
+    expect(text).not.toContain('CODIGO_GIGANTE');
+    expect(text).toContain('RECUSADOS');
+  });
+
+  it('o recado tira os blocos de código', () => {
+    expect(proseOf('Antes.\n```ts arquivo=a.ts\ncodigo\n```\nDepois.')).toBe('Antes.\n\nDepois.');
   });
 });
