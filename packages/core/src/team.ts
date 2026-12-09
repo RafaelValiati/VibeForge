@@ -11,6 +11,11 @@ const PROFILE_RULES: Array<{ test: (provider: ProviderId, model: string) => bool
     profile: { family: 'Claude Code, no seu computador', strength: 5, speed: 1, skills: ['planning', 'code', 'chat'] },
   },
   {
+    test: (p) => p === 'codex',
+    // GPT pela assinatura: forte para escrever código, mas o orquestrador é quem planeja (o Claude).
+    profile: { family: 'GPT pelo Codex, no seu computador', strength: 5, speed: 1, skills: ['code', 'chat'] },
+  },
+  {
     test: (p, m) => p === 'v0' || /^v0-/.test(m),
     profile: { family: 'Vercel v0', strength: 4, speed: 3, skills: ['frontend', 'code'] },
   },
@@ -47,6 +52,7 @@ const PROVIDER_DEFAULT: Record<ProviderId, ModelProfile> = {
   groq: { family: 'modelo no Groq', strength: 3, speed: 5, skills: ['chat'] },
   openrouter: { family: 'modelo no OpenRouter', strength: 3, speed: 3, skills: ['chat'] },
   v0: { family: 'Vercel v0', strength: 4, speed: 3, skills: ['frontend', 'code'] },
+  codex: { family: 'GPT pelo Codex, no seu computador', strength: 5, speed: 1, skills: ['code', 'chat'] },
 };
 
 export function profileFor(provider: ProviderId, model: string): ModelProfile {
@@ -145,7 +151,11 @@ export function assembleTeam(members: TeamMember[]): AssembledTeam {
   // Especialistas não fazem o papel de rápido nem de inteligente.
   const generalists = healthy.filter((m) => !m.profile.skills.includes('frontend'));
 
-  const byQuality = [...generalists].sort((a, b) => qualityOf(b) - qualityOf(a) || speedOf(b) - speedOf(a));
+  // Empate de força: quem sabe planejar é o inteligente, porque é ele que orquestra os outros.
+  const plans = (m: TeamMember) => Number(m.profile.skills.includes('planning'));
+  const byQuality = [...generalists].sort(
+    (a, b) => qualityOf(b) - qualityOf(a) || plans(b) - plans(a) || speedOf(b) - speedOf(a),
+  );
   const smartCandidate = byQuality[0];
   const free = generalists.filter((m) => !m.paid && !m.localAgent && m.id !== smartCandidate?.id).sort(byRealSpeed);
 

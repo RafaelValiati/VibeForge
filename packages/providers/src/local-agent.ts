@@ -49,7 +49,13 @@ function knownLocations(bin: string): string[] {
   const home = homedir();
   const windows = platform() === 'win32';
   return windows
-    ? [join(home, '.local', 'bin', `${bin}.exe`), join(home, '.local', 'bin', `${bin}.cmd`), join(home, 'AppData', 'Local', 'Programs', bin, `${bin}.exe`)]
+    ? [
+        join(home, '.local', 'bin', `${bin}.exe`),
+        join(home, '.local', 'bin', `${bin}.cmd`),
+        join(home, 'AppData', 'Local', 'Programs', bin, `${bin}.exe`),
+        // Instalação pelo npm.
+        join(home, 'AppData', 'Roaming', 'npm', `${bin}.cmd`),
+      ]
     : [join(home, '.local', 'bin', bin), '/usr/local/bin/' + bin, '/opt/homebrew/bin/' + bin];
 }
 
@@ -141,7 +147,7 @@ export interface LocalAgentRun {
   signal: AbortSignal;
 }
 
-class LocalAgentError extends Error {
+export class LocalAgentError extends Error {
   constructor(
     message: string,
     readonly friendly: string,

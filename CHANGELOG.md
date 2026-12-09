@@ -1,5 +1,22 @@
 # Registro de mudanças
 
+## 0.8.0 — O seu GPT Pro entra pela assinatura
+
+- **Nova IA: "GPT pela assinatura".** Executa o Codex instalado no seu computador, com o login do ChatGPT que você já fez. O uso entra no seu plano Plus ou Pro, sem cobrança por requisição, e o VibeForge nunca vê o seu login.
+- **Somente leitura.** O Codex roda com `--sandbox read-only`: responde, mas não mexe nos seus arquivos.
+- **Uma fila por assinatura.** O Claude e o GPT podem trabalhar ao mesmo tempo; cada um faz uma coisa por vez.
+- **As assinaturas ficam fora do rodízio do "oi".** Só socorrem o Rápido quando as gratuitas falham, e nessa ordem: primeiro o GPT, por último o Claude, que é quem orquestra.
+- **Com as duas conectadas, o Claude é o Inteligente:** no empate de força, fica quem sabe planejar.
+- O "Agente local" agora se chama "Claude pela assinatura", para ficar claro de onde vem o uso.
+- 184 testes automatizados.
+
+## 0.7.0 — Vários modelos por IA e trabalho em paralelo
+
+- **Cada IA pode ter vários modelos.** O orquestrador escolhe o mais barato que dá conta da tarefa: o rápido para o que é simples, o forte só quando precisa.
+- **Despachante paralelo:** reparte pedaços independentes entre as IAs, três ao mesmo tempo por padrão (ajustável de 1 a 4). Um pedaço que falha é tentado em outra IA.
+- **As mensagens simples alternam entre as IAs gratuitas**, somando os limites por minuto de cada uma.
+- **O Groq virou o Rápido** quando está conectado, e quem fica sem papel aparece como reserva.
+
 ## 0.6.1 — Encontra o Claude Code mesmo fora do PATH
 
 - O instalador do Claude Code no Windows nem sempre coloca a própria pasta no PATH, e aí o VibeForge dizia que o programa não estava instalado. Agora ele também procura nos lugares padrão de instalação (`~/.local/bin` e equivalentes).

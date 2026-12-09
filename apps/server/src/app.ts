@@ -22,6 +22,7 @@ import {
   checkModel,
   createLanguageModel,
   listModels,
+  createCodexAdapter,
   createLocalAgentAdapter,
   describeLocalAgentError,
   noThinkingOptions,
@@ -32,7 +33,9 @@ import {
   type SecretStore,
 } from '@vibeforge/providers';
 import {
-  LOCAL_AGENT_MODELS,
+  isLocalProvider,
+  localModelProblem,
+  type LocalProviderId,
   PROVIDER_IDS,
   PROVIDER_INFO,
   TOKEN_HEADER,
@@ -79,6 +82,8 @@ export interface AppOptions {
   modelFactory?: (config: ModelConfig) => LanguageModel;
   /** Agente instalado no computador. Trocável nos testes. */
   localAgent?: LocalAgentAdapter;
+  /** GPT pela assinatura, pelo Codex instalado no computador. Trocável nos testes. */
+  codexAgent?: LocalAgentAdapter;
   /** Consulta a lista de modelos no provedor. Trocável nos testes. */
   catalog?: (provider: ProviderId, apiKey: string) => Promise<ModelCatalog>;
   /** Espera entre tentativas no mesmo provedor. Zero nos testes. */
@@ -91,22 +96,28 @@ export interface AppOptions {
 export async function buildApp(options: AppOptions): Promise<FastifyInstance> {
   const { store, secrets, token } = options;
   const makeModel = options.modelFactory ?? createLanguageModel;
-  const localAgent = options.localAgent ?? createLocalAgentAdapter(options.localAgentCwd ?? tmpdir());
+  const workdir = options.localAgentCwd ?? tmpdir();
+  const localAgents: Record<LocalProviderId, LocalAgentAdapter> = {
+    'claude-code': options.localAgent ?? createLocalAgentAdapter(workdir),
+    codex: options.codexAgent ?? createCodexAdapter(workdir),
+  };
   const catalog = options.catalog ?? ((provider, apiKey) => listModels(provider, apiKey));
 
   // A detecção abre um processo, então o resultado vale por um tempo curto.
-  let localCache: { status: LocalAgentStatus; at: number } | null = null;
-  const localStatus = async (force = false): Promise<LocalAgentStatus> => {
-    if (!force && localCache && Date.now() - localCache.at < 30_000) return localCache.status;
-    const status = await localAgent.detect().catch(
+  const localCache = new Map<LocalProviderId, { status: LocalAgentStatus; at: number }>();
+  const localStatus = async (provider: LocalProviderId, force = false): Promise<LocalAgentStatus> => {
+    const cached = localCache.get(provider);
+    if (!force && cached && Date.now() - cached.at < 30_000) return cached.status;
+    const status = await localAgents[provider].detect().catch(
       (): LocalAgentStatus => ({ installed: false, version: null, problem: 'Não foi possível verificar o programa local.' }),
     );
-    localCache = { status, at: Date.now() };
+    localCache.set(provider, { status, at: Date.now() });
     return status;
   };
 
-  // O agente local usa a assinatura do usuário: uma execução por vez, como alguém usando no terminal.
-  let localQueue: Promise<unknown> = Promise.resolve();
+  // Cada assinatura roda uma execução por vez, como alguém usando no terminal.
+  // As filas são separadas: o Claude e o GPT podem trabalhar ao mesmo tempo.
+  const localQueues = new Map<LocalProviderId, Promise<unknown>>();
   const describeAnyError = (error: unknown) => describeLocalAgentError(error) ?? describeProviderError(error);
   const hosts = allowedHosts(options.port);
   const app = Fastify({ logger: options.logger ?? false, bodyLimit: 256 * 1024 });
@@ -162,7 +173,7 @@ export async function buildApp(options: AppOptions): Promise<FastifyInstance> {
         const row = rows.find((r) => r.provider === id);
         const enabled = row?.enabled ?? false;
         const info = PROVIDER_INFO[id];
-        const local = info.kind === 'local' ? await localStatus() : null;
+        const local = isLocalProvider(id) ? await localStatus(id) : null;
         // Provedor de API precisa de chave; agente local precisa do programa instalado.
         const hasKey = info.kind === 'local' ? false : Boolean(await secrets.get(id).catch(() => null));
         const usable = info.kind === 'local' ? Boolean(local?.installed) : hasKey;
@@ -233,9 +244,8 @@ export async function buildApp(options: AppOptions): Promise<FastifyInstance> {
     const { apiKey, enabled, model, extraModels, paidAcknowledged } = body.data;
     if (PROVIDER_INFO[id.data].kind === 'local') {
       // Sem chave e sem aviso de cobrança: quem autentica e paga é a assinatura do próprio programa.
-      if (!LOCAL_AGENT_MODELS.includes(model as (typeof LOCAL_AGENT_MODELS)[number])) {
-        return reply.code(400).send({ error: `Escolha um modelo: ${LOCAL_AGENT_MODELS.join(', ')}.` });
-      }
+      const problem = isLocalProvider(id.data) ? localModelProblem(id.data, model) : 'Programa local desconhecido.';
+      if (problem) return reply.code(400).send({ error: problem });
       await store.saveProviderSettings(LOCAL_ACTOR, { provider: id.data, enabled, model, extraModels });
       return settingsSnapshot();
     }
@@ -297,7 +307,9 @@ export async function buildApp(options: AppOptions): Promise<FastifyInstance> {
     const row = (await store.listProviderSettings(LOCAL_ACTOR)).find((r) => r.provider === id.data);
     if (PROVIDER_INFO[id.data].kind === 'local') {
       const started = Date.now();
-      const status = await localStatus(true);
+      const status = isLocalProvider(id.data)
+        ? await localStatus(id.data, true)
+        : { installed: false, version: null, problem: 'Programa local desconhecido.' };
       if (row?.enabled) {
         await store.saveHealth(LOCAL_ACTOR, id.data, {
           model: row.model,
@@ -341,7 +353,7 @@ export async function buildApp(options: AppOptions): Promise<FastifyInstance> {
     const rows = providers.filter((p) => p.ready && p.model);
     const plan = buildPlan(
       routing,
-      rows.map((p) => ({ id: p.id, model: p.model!, label: p.label, paid: p.paid })),
+      rows.map((p) => ({ id: p.id, model: p.model!, label: p.label, paid: p.paid, local: p.kind === 'local' })),
     );
     return plan.available.fast || plan.available.smart || plan.available.frontend ? plan : null;
   }
@@ -404,14 +416,15 @@ export async function buildApp(options: AppOptions): Promise<FastifyInstance> {
         describeError: describeAnyError,
         waitMs: options.retryWaitMs,
         stream: async function* (candidate, req) {
-          if (PROVIDER_INFO[candidate.provider].kind === 'local') {
-            // Espera a vez: uma execução por vez na assinatura do usuário.
-            const turn = localQueue.catch(() => undefined);
+          if (isLocalProvider(candidate.provider)) {
+            const provider = candidate.provider;
+            // Espera a vez na fila desta assinatura (cada assinatura tem a sua).
+            const turn = (localQueues.get(provider) ?? Promise.resolve()).catch(() => undefined);
             let release = () => {};
-            localQueue = new Promise<void>((resolve) => (release = resolve));
+            localQueues.set(provider, new Promise<void>((resolve) => (release = resolve)));
             await turn;
             try {
-              for await (const text of localAgent.stream({
+              for await (const text of localAgents[provider].stream({
                 model: candidate.model,
                 system: req.system,
                 history: allTurns.slice(-HISTORY_LIMIT),

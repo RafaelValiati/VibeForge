@@ -9,7 +9,7 @@ Parceiro de projeto para vibe coders. Você conversa sobre a sua ideia; por trá
 - Node.js 22 ou mais novo
 - Pelo menos uma IA, de um destes dois jeitos:
   - **Chave de API:** Google Gemini, Groq ou OpenRouter (contas gratuitas servem), ou Claude (Anthropic), OpenAI (GPT) e Vercel v0, cobrados por uso. Aqui a assinatura do ChatGPT Plus ou do Claude Pro não vale: são as chaves das plataformas de desenvolvedores.
-  - **Agente local:** o Claude Code instalado no seu computador, usando o login que você já fez nele. Não precisa de chave e não gera cobrança nova: o uso entra na sua própria assinatura.
+  - **Pela assinatura que você já paga:** o Claude Code (Claude Pro/Max) ou o Codex (ChatGPT Plus/Pro) instalados no seu computador, usando o login que você já fez neles. Não precisa de chave e não gera cobrança nova: o uso entra no plano que você já tem.
 
 ## Como rodar
 
@@ -49,19 +49,26 @@ packages/
   providers/   modelos de IA (AI SDK) e cofre de chaves
 ```
 
-## Agente local (Claude Code no seu computador)
+## Pela assinatura que você já paga (Claude Code e Codex)
 
-Em **Conectar uma IA → Agente local**, o VibeForge usa o Claude Code que você já instalou e logou. Ele costuma virar o modelo **Inteligente** do time, enquanto uma IA gratuita cuida das mensagens simples.
+Em **Conectar uma IA → Claude pela assinatura**, o VibeForge usa o Claude Code que você já instalou e logou. Ele costuma virar o **Inteligente** do time, o que orquestra os outros, enquanto uma IA gratuita cuida das mensagens simples.
 
-Para funcionar: instale o Claude Code, rode `claude login` no terminal e clique em "Procurar de novo".
+Em **Conectar uma IA → GPT pela assinatura**, ele usa o Codex do mesmo jeito. Com o login do ChatGPT, o uso entra no seu plano Plus ou Pro, sem cobrança por requisição. O Codex roda sempre em modo **somente leitura** (`--sandbox read-only`): responde, mas não mexe nos seus arquivos.
+
+Cada assinatura tem a sua fila: o Claude e o GPT podem trabalhar ao mesmo tempo, mas cada um faz uma coisa por vez. E as duas ficam fora do rodízio das mensagens simples: só socorrem o Rápido quando as gratuitas falham.
+
+Para funcionar:
+
+- **Claude:** instale o Claude Code, rode `claude login` e clique em "Procurar de novo".
+- **GPT:** instale o Codex (`npm install -g @openai/codex`), rode `codex login`, escolha **Sign in with ChatGPT** e clique em "Procurar de novo". Não entre com chave de API: ela cobra por requisição.
 
 Como isso é feito, e o que não pode mudar:
 
-- O programa é executado **como publicado pela Anthropic**, sem nenhuma modificação.
+- Os programas são executados **como publicados pela Anthropic e pela OpenAI**, sem nenhuma modificação.
 - Nenhum método de autenticação dele é removido, desabilitado ou restringido. O ambiente é repassado intacto, então ele escolhe sozinho entre o login da assinatura e uma chave de API, igual ao terminal.
 - O VibeForge **nunca lê, guarda nem repassa** credenciais ou tokens. Quem faz login é você, pelo próprio programa.
 - O uso é cobrado direto na conta em que você entrou.
-- O VibeForge roda **uma execução por vez**, como uma pessoa usando no terminal. Os limites dos planos Pro, Max e Ultra pressupõem uso individual comum.
+- O VibeForge roda **uma execução por vez em cada programa**, como uma pessoa usando no terminal. Os limites dos planos pressupõem uso individual comum.
 
 Se um dia este app for distribuído a outras pessoas, essas quatro primeiras regras continuam valendo, cada usuário precisa entrar com a própria conta, e é preciso aceitar os Termos Comerciais da Anthropic. O nome e o logo do Claude Code também não podem virar nome nem marca deste produto: dá para dizer em texto simples que ele executa o Claude Code, e é o que esta documentação faz.
 
@@ -70,7 +77,7 @@ Se um dia este app for distribuído a outras pessoas, essas quatro primeiras reg
 - O servidor só aceita conexões do próprio computador (127.0.0.1) e confere o cabeçalho `Host`, o que bloqueia ataques de DNS rebinding.
 - Cada execução gera um token aleatório; toda chamada à API exige esse token.
 - As chaves de API ficam no cofre do sistema (Gerenciador de Credenciais no Windows, Keychain no macOS) e nunca voltam para o navegador.
-- O provedor "Claude (Anthropic)" usa chave de API, com confirmação explícita de cobrança. Isso é diferente do "Agente local", que executa o Claude Code da sua máquina e não envolve chave nenhuma.
+- Os provedores "Claude (Anthropic)" e "OpenAI (GPT)" usam chave de API, com confirmação explícita de cobrança por requisição. Isso é diferente de "Claude pela assinatura" e "GPT pela assinatura", que executam os programas da sua máquina e não envolvem chave nenhuma.
 - Conversas ficam em `~/.vibeforge/state.sqlite`, sem criptografia adicional. O conteúdo das mensagens é enviado ao provedor de IA escolhido.
 
 ## Licença
