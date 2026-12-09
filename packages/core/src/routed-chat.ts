@@ -171,7 +171,11 @@ export type StreamChunk = { type: 'text'; text: string } | { type: 'thinking' };
 export interface RunRoutedChatOptions {
   decision: RouteDecision;
   plan: RoutingPlan;
-  systemPrompt: string;
+  /**
+   * Instrução do nível inteligente. Pode ser uma função: o que ela carrega (projeto, memória, mapa)
+   * custa leitura de disco, e na triagem só se sabe que o inteligente entra quando o rápido pede ajuda.
+   */
+  systemPrompt: string | (() => string | Promise<string>);
   /** Instrução enxuta usada no nível rápido. Sem ela, vale a normal. */
   fastSystemPrompt?: string;
   stream: (candidate: Candidate, request: StreamRequest) => AsyncIterable<StreamChunk>;
@@ -184,7 +188,7 @@ export interface RunRoutedChatOptions {
   /** Espera entre as tentativas, em ms. Zero nos testes. */
   waitMs?: (attempt: number) => number;
   /** Instruções de divisão de trabalho, oferecidas só ao nível inteligente. Sem elas, ninguém divide. */
-  division?: string;
+  division?: string | (() => string | undefined | Promise<string | undefined>);
 }
 
 function statusOf(error: unknown): number {
@@ -223,6 +227,16 @@ export async function* runRoutedChat(options: RunRoutedChatOptions): AsyncGenera
   const waitMs = options.waitMs ?? ((attempt: number) => attempt * 2500);
   let retried = 0;
 
+  // Resolvidas uma vez só, e só quando alguém precisa delas.
+  let systemCache: string | undefined;
+  const resolveSystem = async () =>
+    (systemCache ??= typeof options.systemPrompt === 'string' ? options.systemPrompt : await options.systemPrompt());
+  let divisionCache: { value: string | undefined } | null = null;
+  const resolveDivision = async () => {
+    divisionCache ??= { value: typeof options.division === 'function' ? await options.division() : options.division };
+    return divisionCache.value;
+  };
+
   for (let i = 0; i < queue.length; i++) {
     if (signal.aborted) throw new Error('Resposta interrompida.');
     const candidate = queue[i]!;
@@ -232,11 +246,12 @@ export async function* runRoutedChat(options: RunRoutedChatOptions): AsyncGenera
     yield { type: 'route', candidate, reason };
 
     const useTriage = triage && candidate.tier === 'fast';
-    const useDivision = Boolean(options.division) && candidate.tier === 'smart';
-    const base = candidate.tier === 'fast' ? (options.fastSystemPrompt ?? options.systemPrompt) : options.systemPrompt;
-    let system = base;
+    const fastOnly = candidate.tier === 'fast' && options.fastSystemPrompt !== undefined;
+    let system = fastOnly ? options.fastSystemPrompt! : await resolveSystem();
+    const divisionText = candidate.tier === 'smart' ? await resolveDivision() : undefined;
+    const useDivision = divisionText !== undefined;
     if (useTriage) system += `\n\n${TRIAGE_INSTRUCTIONS}`;
-    if (useDivision) system += `\n\n${options.division}`;
+    if (useDivision) system += `\n\n${divisionText}`;
     // Marcadores que esta tentativa pode emitir; o começo da resposta fica guardado até dar para saber.
     const markers = [useTriage ? ESCALATION_MARKER : null, useDivision ? DIVIDE_MARKER : null].filter(
       (m): m is string => m !== null,
