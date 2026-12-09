@@ -46,7 +46,7 @@ export const api = {
   getSettings: () => request<SettingsSnapshot>('/api/settings'),
   saveProvider: (id: ProviderId, input: ProviderSettingsInput) =>
     request<SettingsSnapshot>(`/api/providers/${id}`, { method: 'PUT', body: JSON.stringify(input) }),
-  saveRouting: (routing: Pick<RoutingSettings, 'fast' | 'smart' | 'frontend'>) =>
+  saveRouting: (routing: Pick<RoutingSettings, 'fast' | 'smart' | 'frontend' | 'workers'>) =>
     request<SettingsSnapshot>('/api/routing', { method: 'PUT', body: JSON.stringify(routing) }),
   checkProvider: (id: ProviderId) => request<SettingsSnapshot>(`/api/providers/${id}/check`, { method: 'POST', body: '{}' }),
   listModels: (id: ProviderId, apiKey?: string) =>

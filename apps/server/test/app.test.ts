@@ -171,7 +171,7 @@ describe('provedor pago (Claude)', () => {
     const claude = ok.json().providers.find((p: { id: string }) => p.id === 'claude');
     expect(claude).toMatchObject({ paid: true, ready: true, hasKey: true });
     // pago vira o inteligente automaticamente, nunca o rápido
-    expect(ok.json().routing).toEqual({ fast: null, smart: 'claude', frontend: null, auto: true });
+    expect(ok.json().routing).toEqual({ fast: null, smart: 'claude', frontend: null, auto: true, workers: 3 });
   });
 
   it('permite salvar desativado sem confirmação', async () => {
@@ -262,7 +262,7 @@ describe('roteamento automático', () => {
 
   it('configura gratuito como rápido e pago como inteligente sozinho', async () => {
     const res = await app.inject({ url: '/api/settings', headers: auth });
-    expect(res.json().routing).toMatchObject({ fast: 'gemini', smart: 'claude', auto: true });
+    expect(res.json().routing).toMatchObject({ fast: 'gemini', smart: 'claude', auto: true, workers: 3 });
   });
 
   it('saudação vai para o rápido, sem instrução de triagem', async () => {
@@ -400,9 +400,9 @@ describe('time automático', () => {
       headers: auth,
       payload: { fast: 'claude', smart: 'gemini', frontend: null },
     });
-    expect(manual.json().routing).toEqual({ fast: 'claude', smart: 'gemini', frontend: null, auto: false });
+    expect(manual.json().routing).toEqual({ fast: 'claude', smart: 'gemini', frontend: null, auto: false, workers: 3 });
     const auto = await app.inject({ method: 'POST', url: '/api/team/auto', headers: auth });
-    expect(auto.json().routing).toEqual({ fast: 'gemini', smart: 'claude', frontend: null, auto: true });
+    expect(auto.json().routing).toEqual({ fast: 'gemini', smart: 'claude', frontend: null, auto: true, workers: 3 });
   });
 
   it('pedido de tela vai para o especialista v0', async () => {

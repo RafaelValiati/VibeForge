@@ -215,6 +215,7 @@ export class Store {
         smart: schema.routingSettings.smartProvider,
         frontend: schema.routingSettings.frontendProvider,
         auto: schema.routingSettings.auto,
+        workers: schema.routingSettings.workers,
       })
       .from(schema.routingSettings)
       .where(owned(schema.routingSettings, actor))
@@ -225,6 +226,7 @@ export class Store {
       smart: (row?.smart as ProviderId | null) ?? null,
       frontend: (row?.frontend as ProviderId | null) ?? null,
       auto: row?.auto ?? true,
+      workers: row?.workers ?? 3,
     };
   }
 
@@ -235,6 +237,7 @@ export class Store {
       smartProvider: routing.smart,
       frontendProvider: routing.frontend,
       auto: routing.auto,
+      workers: routing.workers,
       updatedAt: now,
     };
     await this.db

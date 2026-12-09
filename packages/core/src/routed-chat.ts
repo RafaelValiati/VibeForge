@@ -7,6 +7,7 @@ export interface Candidate {
   provider: ProviderId;
   model: string;
   label: string;
+  paid: boolean;
 }
 
 export interface ReadyProvider {
@@ -30,7 +31,7 @@ export interface RoutingPlan {
  */
 export function buildPlan(routing: Pick<RoutingSettings, 'fast' | 'smart'> & { frontend?: ProviderId | null }, ready: ReadyProvider[]): RoutingPlan {
   const byId = new Map(ready.map((p) => [p.id, p]));
-  const as = (tier: Tier, p: ReadyProvider): Candidate => ({ tier, provider: p.id, model: p.model, label: p.label });
+  const as = (tier: Tier, p: ReadyProvider): Candidate => ({ tier, provider: p.id, model: p.model, label: p.label, paid: p.paid });
 
   const frontendPrimary = routing.frontend ? byId.get(routing.frontend) : undefined;
   const smartPrimary = routing.smart ? byId.get(routing.smart) : undefined;
@@ -69,6 +70,34 @@ export function buildPlan(routing: Pick<RoutingSettings, 'fast' | 'smart'> & { f
 }
 
 /** Lembra provedores que recusaram por cota, para pular direto para o próximo nas mensagens seguintes. */
+/**
+ * Reparte as mensagens entre as IAs gratuitas em vez de usar sempre a primeira.
+ *
+ * Cada provedor gratuito tem o seu próprio teto de requisições por minuto. Usando
+ * só uma delas, o teto é o dela; alternando, os tetos somam. As outras continuam
+ * na fila como substitutas, então nada se perde se a escolhida da vez falhar.
+ */
+export class Rotation {
+  private turn = 0;
+
+  /** Rotaciona as candidatas gratuitas do mesmo nível, mantendo as pagas onde estão. */
+  spread(list: Candidate[]): Candidate[] {
+    const slots: number[] = [];
+    list.forEach((c, i) => {
+      if (!c.paid && c.tier === list[0]?.tier) slots.push(i);
+    });
+    if (slots.length < 2) return list;
+
+    const offset = this.turn % slots.length;
+    this.turn = (this.turn + 1) % slots.length;
+    const out = [...list];
+    slots.forEach((slot, i) => {
+      out[slot] = list[slots[(i + offset) % slots.length]!]!;
+    });
+    return out;
+  }
+}
+
 export class CooldownTracker {
   private readonly until = new Map<ProviderId, number>();
 

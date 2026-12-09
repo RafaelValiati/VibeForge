@@ -6,6 +6,8 @@ import fastifyStatic from '@fastify/static';
 import Fastify, { type FastifyInstance, type FastifyReply, type FastifyRequest } from 'fastify';
 import {
   CooldownTracker,
+  Rotation,
+  clampWorkers,
   assembleTeam,
   buildPlan,
   decideRoute,
@@ -119,6 +121,8 @@ export async function buildApp(options: AppOptions): Promise<FastifyInstance> {
     }
   });
   const cooldowns = new CooldownTracker();
+  // Reparte as mensagens simples entre as IAs gratuitas, para somar os tetos por minuto.
+  const rotation = new Rotation();
 
   app.addHook('onRequest', async (request, reply) => {
     reply.header('X-Content-Type-Options', 'nosniff');
@@ -204,14 +208,14 @@ export async function buildApp(options: AppOptions): Promise<FastifyInstance> {
           stats: p.stats,
         })),
       );
-      routing = { ...team.routing, auto: true };
+      routing = { ...team.routing, auto: true, workers: current.workers };
       teamNotes = team.notes;
     } else {
       const isReady = (id: ProviderId | null) => (id && ready.some((p) => p.id === id) ? id : null);
-      routing = { fast: isReady(current.fast), smart: isReady(current.smart), frontend: isReady(current.frontend), auto: false };
+      routing = { fast: isReady(current.fast), smart: isReady(current.smart), frontend: isReady(current.frontend), auto: false, workers: current.workers };
       teamNotes = ['Você montou o time manualmente. Use "Montar automaticamente" para o VibeForge escolher por você.'];
     }
-    if (routing.fast !== current.fast || routing.smart !== current.smart || routing.frontend !== current.frontend || routing.auto !== current.auto) {
+    if (routing.fast !== current.fast || routing.smart !== current.smart || routing.frontend !== current.frontend || routing.auto !== current.auto || routing.workers !== current.workers) {
       await store.saveRouting(LOCAL_ACTOR, routing);
     }
     return { providers, routing, teamNotes };
@@ -251,12 +255,12 @@ export async function buildApp(options: AppOptions): Promise<FastifyInstance> {
     const body = routingSettingsSchema.safeParse(request.body);
     if (!body.success) return reply.code(400).send({ error: 'Dados inválidos.' });
     const ready = (await providerStatuses()).filter((p) => p.ready).map((p) => p.id);
-    const { fast, smart, frontend } = body.data;
+    const { fast, smart, frontend, workers } = body.data;
     if ([fast, smart, frontend].some((id) => id && !ready.includes(id))) {
       return reply.code(400).send({ error: 'Escolha só IAs conectadas e ativas.' });
     }
     if (fast && fast === smart) return reply.code(400).send({ error: 'Use IAs diferentes para o rápido e o inteligente.' });
-    await store.saveRouting(LOCAL_ACTOR, { fast, smart, frontend, auto: false });
+    await store.saveRouting(LOCAL_ACTOR, { fast, smart, frontend, auto: false, workers: clampWorkers(workers) });
     return settingsSnapshot();
   });
 
@@ -380,6 +384,8 @@ export async function buildApp(options: AppOptions): Promise<FastifyInstance> {
       available: args.plan.available,
       previous: previousAnswer ? { tier: previousAnswer.tier, createdAt: previousAnswer.createdAt } : null,
     });
+    // No nível rápido, alterna entre as gratuitas: assim nenhuma delas fica parada nem estoura o teto sozinha.
+    const plan = decision.tier === 'fast' ? { ...args.plan, fast: rotation.spread(args.plan.fast) } : args.plan;
     const allTurns = args.history.map((m) => ({ role: m.role, content: m.content }));
 
     let routeStarted = 0;
@@ -387,7 +393,7 @@ export async function buildApp(options: AppOptions): Promise<FastifyInstance> {
     try {
       const run = runRoutedChat({
         decision,
-        plan: args.plan,
+        plan,
         systemPrompt: SYSTEM_PROMPT,
         fastSystemPrompt: FAST_SYSTEM_PROMPT,
         signal: abort.signal,

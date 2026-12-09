@@ -232,13 +232,28 @@ function TeamSection({ settings, onSaved }: { settings: SettingsSnapshot; onSave
 
   const change = async (role: 'fast' | 'smart' | 'frontend', value: string) => {
     setError(null);
-    const next = { fast: routing.fast, smart: routing.smart, frontend: routing.frontend, [role]: (value || null) as ProviderId | null };
+    const next = {
+      fast: routing.fast,
+      smart: routing.smart,
+      frontend: routing.frontend,
+      workers: routing.workers,
+      [role]: (value || null) as ProviderId | null,
+    };
     if (role !== 'frontend' && next.fast && next.fast === next.smart) {
       const other = role === 'fast' ? 'smart' : 'fast';
       next[other] = routing[role];
     }
     try {
       onSaved(await api.saveRouting(next));
+    } catch (e) {
+      setError((e as Error).message);
+    }
+  };
+
+  const changeWorkers = async (workers: number) => {
+    setError(null);
+    try {
+      onSaved(await api.saveRouting({ fast: routing.fast, smart: routing.smart, frontend: routing.frontend, workers }));
     } catch (e) {
       setError((e as Error).message);
     }
@@ -302,6 +317,32 @@ function TeamSection({ settings, onSaved }: { settings: SettingsSnapshot; onSave
             </div>
           );
         })}
+      </div>
+      <div className="mt-5 border-t border-ink-700/60 pt-4">
+        <label htmlFor="workers" className="text-sm font-medium text-ink-100">
+          IAs trabalhando ao mesmo tempo
+        </label>
+        <p className="mt-1 text-sm text-ink-400">
+          Quando o inteligente divide uma tarefa em pedaços, este é o número de IAs que executam de uma vez. Acima de
+          quatro, coordenar custa mais do que economiza.
+        </p>
+        <div className="mt-2 flex gap-2">
+          {[1, 2, 3, 4].map((n) => (
+            <button
+              key={n}
+              type="button"
+              onClick={() => void changeWorkers(n)}
+              aria-pressed={routing.workers === n}
+              className={`h-9 w-9 rounded-lg border text-sm font-medium transition ${
+                routing.workers === n
+                  ? 'border-forge-400 bg-forge-500/20 text-forge-300'
+                  : 'border-ink-700 text-ink-300 hover:border-ink-600'
+              }`}
+            >
+              {n}
+            </button>
+          ))}
+        </div>
       </div>
       {teamNotes.length > 0 && (
         <ul className="mt-4 space-y-1.5 text-sm text-ink-300">
