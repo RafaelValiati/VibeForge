@@ -99,6 +99,7 @@ beforeEach(async () => {
     worktreesDir: join(dir, 'worktrees'),
     uploadsDir: join(dir, 'anexos'),
     projectsDir: join(dir, 'VibeForge'),
+    tracesDir: join(dir, 'rastros'),
     openFolder: (path) => openedFolders.push(path),
     retryWaitMs: () => 0,
     catalog: async (provider, apiKey) => {
@@ -1393,6 +1394,38 @@ describe('ponto de partida, apagar e verificação', () => {
     writeFileSync(join(repo, 'package.json'), JSON.stringify({ scripts: { check: 'tsc --noEmit' } }));
     await app.inject({ method: 'PATCH', url: projectUrl(), headers: auth, payload: { autoCheck: false } });
     expect((await app.inject({ url: projectUrl(), headers: auth })).json().status.autoCheckCommand).toBeNull();
+  });
+
+  it('o rastro guarda o fluxo inteiro e aponta onde a equipe errou', async () => {
+    await setup();
+    const cut = `${fence}ts arquivo=src/rota.ts\nexport const rota = 'pela met`;
+    let first = true;
+    const flaky = new MockLanguageModelV4({
+      doStream: async (call) => {
+        const answer = first ? cut : both("export const rota = 'inteira';");
+        first = false;
+        return (streamingModel([answer]) as unknown as { doStream: (c: unknown) => unknown }).doStream(call) as never;
+      },
+    });
+    models.groq = flaky;
+    models.gemini = worker(both("export const rota = 'inteira';"));
+    await ask();
+
+    const list = (await app.inject({ url: '/api/traces', headers: auth })).json();
+    expect(list).toHaveLength(1);
+    expect(list[0]).toMatchObject({ status: 'ok', meta: { kind: 'resposta', question: 'crie a rota e limpe o legado', projectName: 'app-verif' } });
+    const file = (await app.inject({ url: `/api/traces/${list[0].id}`, headers: auth })).json();
+    const kinds = new Set(file.events.map((e: { kind: string }) => e.kind));
+    for (const k of ['inicio', 'ia', 'pedaco', 'checagem', 'juntar', 'fim']) expect(kinds.has(k)).toBe(true);
+    // As chamadas guardam o que entrou e o que saiu.
+    const workerCall = file.events.find((e: { kind: string; tier?: string }) => e.kind === 'ia' && e.tier === 'worker');
+    expect(workerCall.input).toContain('Arquivos que você deve escrever');
+    // O plano e a revisão contam como chamadas do Claude.
+    expect(file.diagnosis.totals.smartCalls).toBe(2);
+    expect(file.diagnosis.totals.workerCalls).toBeGreaterThanOrEqual(3);
+    // O corte virou um problema apontado, com o que mudar.
+    expect(file.diagnosis.problems).toContainEqual(expect.objectContaining({ text: expect.stringMatching(/refeitos por: cortado/), tip: expect.stringMatching(/pedaço precisa ser menor/) }));
+    expect(file.diagnosis.problems).toContainEqual(expect.objectContaining({ text: expect.stringMatching(/Nenhuma verificação rodou/) }));
   });
 
   it('sem comando, a entrega avisa que a verificação está desligada', async () => {

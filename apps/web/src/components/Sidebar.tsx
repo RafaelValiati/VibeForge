@@ -1,4 +1,4 @@
-import { Brain, ChevronRight, FolderGit2, FolderPlus, MessageSquare, Palette, Plus, Settings, X, Zap } from 'lucide-react';
+import { Activity, Brain, ChevronRight, FolderGit2, FolderPlus, MessageSquare, Palette, Plus, Settings, X, Zap } from 'lucide-react';
 import { useEffect, useState } from 'react';
 import { PROVIDER_INFO, type Conversation, type Project, type SettingsSnapshot } from '@vibeforge/shared';
 import { Logo, Wordmark } from './Logo';
@@ -19,6 +19,8 @@ interface Props {
   onNewSession: (projectId: string | null) => void;
   onNewProject: () => void;
   onOpenSettings: () => void;
+  onOpenTraces: () => void;
+  tracesOpen: boolean;
 }
 
 /** Sessões mostradas por projeto na barra; o resto fica na tela do projeto. */
@@ -198,6 +200,17 @@ export function Sidebar(props: Props) {
         </nav>
 
         <div className="border-t border-ink-800 p-3">
+          <button
+            onClick={props.onOpenTraces}
+            aria-current={props.tracesOpen ? 'page' : undefined}
+            className={`mb-1 flex w-full items-center gap-2.5 rounded-lg px-3 py-2 text-left text-sm transition ${
+              props.tracesOpen ? 'bg-ink-800 text-ink-100' : 'text-ink-400 hover:bg-ink-850 hover:text-ink-100'
+            }`}
+          >
+            <Activity size={15} className="shrink-0" aria-hidden="true" />
+            Rastros
+            <span className="ml-auto text-[11px] text-ink-600">desenvolvimento</span>
+          </button>
           <button
             onClick={props.onOpenSettings}
             className="flex w-full items-center gap-3 rounded-xl px-3 py-2.5 text-left text-sm transition hover:bg-ink-850"

@@ -1,5 +1,11 @@
 # Registro de mudanças
 
+## 0.19.0 — Rastros: ver o fluxo inteiro e onde a equipe errou
+
+- **Rastro de cada pedido** (e de cada Consertar): rota, cada chamada às IAs com o que entrou e o que saiu, o que cada executor devolveu, recusas das checagens, junção de arquivos, verificações com a saída, e o fim. Fica em `~/.vibeforge/rastros`, os últimos 40.
+- **Diagnóstico automático, sem IA:** aponta pedaço que falhou e o motivo, recusas, conflitos, verificação que falhou, voltas da revisão, arquivos reescritos pelo Claude, Claude chamado demais ou explorando o projeto, e o que mudar em cada caso.
+- **Tela Rastros**, na barra lateral e em cada projeto, com Baixar rastro e Copiar resumo.
+
 ## 0.18.0 — A esteira: o Claude opera a equipe gastando menos
 
 - **Correção:** resposta de executor cortada no meio virava arquivo pela metade (foi o `App.tsx` do MnemoWorld). Agora bloco que não fecha é jogado fora e outro executor refaz o pedaço.

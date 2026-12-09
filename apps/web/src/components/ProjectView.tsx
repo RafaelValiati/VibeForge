@@ -26,6 +26,7 @@ interface Props {
   onChanged: () => void;
   onRemoved: () => void;
   onOpenSidebar: () => void;
+  onOpenTraces: () => void;
   /** Aviso de quando o projeto acabou de chegar (cópia, por exemplo). */
   welcome?: string | null;
 }
@@ -98,7 +99,7 @@ export function ProjectView(props: Props) {
       {!overview && !error && <p className="mx-auto mt-16 text-sm text-ink-400">Abrindo o projeto…</p>}
       {overview && (
         <div className="mx-auto w-full max-w-6xl px-4 pt-4 pb-16 md:px-8 md:pt-8">
-          <Header overview={overview} onChanged={changed} onNewSession={props.onNewSession} onRemoved={props.onRemoved} />
+          <Header overview={overview} onChanged={changed} onNewSession={props.onNewSession} onRemoved={props.onRemoved} onOpenTraces={props.onOpenTraces} />
           {props.welcome && (
             <p role="status" className="mt-4 rounded-xl border border-emerald-400/20 bg-emerald-400/5 px-4 py-2.5 text-sm text-emerald-200">
               {props.welcome}
@@ -141,11 +142,13 @@ function Header({
   onChanged,
   onNewSession,
   onRemoved,
+  onOpenTraces,
 }: {
   overview: ProjectOverview;
   onChanged: (o: ProjectOverview) => void;
   onNewSession: () => void;
   onRemoved: () => void;
+  onOpenTraces: () => void;
 }) {
   const { project, status } = overview;
   const [editing, setEditing] = useState(false);
@@ -259,9 +262,14 @@ function Header({
             </button>
           </span>
         ) : (
-          <button onClick={() => setConfirmRemove(true)} className="hover:text-ink-300">
-            Tirar projeto do VibeForge
-          </button>
+          <span className="inline-flex gap-4">
+            <button onClick={onOpenTraces} className="hover:text-ink-300">
+              Rastros deste projeto
+            </button>
+            <button onClick={() => setConfirmRemove(true)} className="hover:text-ink-300">
+              Tirar projeto do VibeForge
+            </button>
+          </span>
         )}
       </div>
     </header>
