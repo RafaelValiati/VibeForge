@@ -58,9 +58,12 @@ let codexAgent: LocalAgentAdapter;
 let codexCalls: Array<{ model: string }>;
 let localCalls: Array<{ model: string; system: string; turns: number }>;
 let catalogCalls: Array<{ provider: string; apiKey: string }>;
+let openedFolders: string[];
 
 beforeEach(async () => {
   dir = mkdtempSync(join(tmpdir(), 'vibeforge-server-'));
+  currentProjectId = null;
+  openedFolders = [];
   // Identidade do git só para o teste: o resultado não depende da máquina de quem roda.
   previousGitConfig = process.env.GIT_CONFIG_GLOBAL;
   writeFileSync(join(dir, 'gitconfig'), '[user]\n\tname = Rafael\n\temail = r@x\n');
@@ -95,6 +98,8 @@ beforeEach(async () => {
     codexAgent,
     worktreesDir: join(dir, 'worktrees'),
     uploadsDir: join(dir, 'anexos'),
+    projectsDir: join(dir, 'VibeForge'),
+    openFolder: (path) => openedFolders.push(path),
     retryWaitMs: () => 0,
     catalog: async (provider, apiKey) => {
       catalogCalls.push({ provider, apiKey });
@@ -129,8 +134,26 @@ async function connectClaude() {
   });
 }
 
+/** Projeto em que as próximas sessões nascem, como o usuário escolheria na barra lateral. */
+let currentProjectId: string | null = null;
+
+/** Cadastra a pasta como projeto e faz as próximas sessões nascerem nele. Vazio: sessões soltas. */
+async function useProjectPath(path: string) {
+  if (!path) {
+    currentProjectId = null;
+    return null;
+  }
+  const res = await app.inject({ method: 'POST', url: '/api/projects', headers: auth, payload: { kind: 'pasta', path } });
+  currentProjectId = res.statusCode === 201 ? (res.json().id as string) : null;
+  return res;
+}
+
+const projectUrl = (suffix = '') => `/api/projects/${currentProjectId}${suffix}`;
+
 async function newConversation() {
-  return (await app.inject({ method: 'POST', url: '/api/conversations', headers: auth, payload: {} })).json();
+  return (
+    await app.inject({ method: 'POST', url: '/api/conversations', headers: auth, payload: currentProjectId ? { projectId: currentProjectId } : {} })
+  ).json();
 }
 
 async function say(conversationId: string, content: string, mode?: string) {
@@ -920,18 +943,18 @@ describe('modo projeto', () => {
     git('commit', '-q', '-m', 'inicio');
   });
 
-  const useProject = (path: string) => app.inject({ method: 'PUT', url: '/api/project', headers: auth, payload: { path } });
+  const useProject = useProjectPath;
 
-  it('escolhe a pasta, mostra a branch e desliga com caminho vazio', async () => {
-    const res = await useProject(join(repo, 'src'));
-    expect(res.statusCode).toBe(200);
-    expect(res.json().project).toMatchObject({ name: 'meu-app', branch: 'main', uncommitted: 0, error: null });
-    const off = await useProject('');
-    expect(off.json().project).toBeNull();
+  it('uma subpasta vira o projeto do repositório inteiro, com a branch na tela do projeto', async () => {
+    const res = (await useProject(join(repo, 'src')))!;
+    expect(res.statusCode).toBe(201);
+    expect(res.json()).toMatchObject({ name: 'meu-app', origin: 'pasta', sessions: 0, waiting: 0 });
+    const overview = (await app.inject({ url: projectUrl(), headers: auth })).json();
+    expect(overview.status).toMatchObject({ name: 'meu-app', branch: 'main', uncommitted: 0, error: null });
   });
 
   it('recusa pasta que não é repositório git', async () => {
-    const res = await useProject(dir);
+    const res = (await useProject(dir))!;
     expect(res.statusCode).toBe(400);
     expect(res.json().error).toMatch(/não é um repositório git/);
   });
@@ -1042,6 +1065,60 @@ describe('modo projeto', () => {
       expect(calls[1]!.last).toContain('src/comum.ts');
     });
 
+    it('a entrega entra no histórico do projeto, e dá para ver, aplicar e desfazer', async () => {
+      await setupTeam('Revisado.');
+      const both = { 'db/schema.sql': 'CREATE TABLE users (id int);', 'src/rota.ts': "export const rota = 'equipe';" };
+      models.groq = workerSays(both);
+      models.gemini = workerSays(both);
+      const id = (await newConversation()).id as string;
+      await say(id, 'crie o cadastro de usuários', 'smart');
+
+      const ops = (await app.inject({ url: projectUrl('/operations'), headers: auth })).json();
+      expect(ops).toHaveLength(1);
+      expect(ops[0]).toMatchObject({ kind: 'entrega', status: 'aguardando', conversationId: id, files: 2, title: 'crie o cadastro de usuários' });
+      expect((await app.inject({ url: projectUrl(), headers: auth })).json().project.waiting).toBe(1);
+
+      const diff = (await app.inject({ url: projectUrl(`/operations/${ops[0].id}/diff`), headers: auth })).json();
+      expect(diff.files.map((f: { path: string }) => f.path)).toEqual(expect.arrayContaining(['db/schema.sql', 'src/rota.ts']));
+      expect(diff.files.find((f: { path: string }) => f.path === 'src/rota.ts')).toMatchObject({ status: 'novo', added: 1 });
+
+      // Aplicar: o trabalho chega na pasta do usuário, num merge que dá para desfazer.
+      const applied = await app.inject({ method: 'POST', url: projectUrl(`/operations/${ops[0].id}/apply`), headers: auth, payload: {} });
+      expect(applied.statusCode).toBe(200);
+      expect(applied.json().operation).toMatchObject({ status: 'aplicada', target: 'main' });
+      expect(applied.json().overview.project.waiting).toBe(0);
+      expect(readFileSync(join(repo, 'src', 'rota.ts'), 'utf8')).toContain("'equipe'");
+      expect(git('branch', '--list', 'vibeforge/*')).toBe('');
+      // Ver mudanças continua funcionando depois que a branch saiu.
+      expect((await app.inject({ url: projectUrl(`/operations/${ops[0].id}/diff`), headers: auth })).json().totalFiles).toBeGreaterThanOrEqual(2);
+
+      const undone = await app.inject({ method: 'POST', url: projectUrl(`/operations/${ops[0].id}/undo`), headers: auth, payload: {} });
+      expect(undone.json().operation.status).toBe('desfeita');
+      expect(existsSync(join(repo, 'src', 'rota.ts'))).toBe(false);
+      expect(git('status', '--porcelain', '--untracked-files=no')).toBe('');
+    });
+
+    it('aplicar com arquivo seu sem commit é recusado, e descartar apaga a branch', async () => {
+      await setupTeam('Revisado.');
+      const both = { 'db/schema.sql': 'a', 'src/rota.ts': 'b' };
+      models.groq = workerSays(both);
+      models.gemini = workerSays(both);
+      await say((await newConversation()).id as string, 'crie o cadastro', 'smart');
+      const [op] = (await app.inject({ url: projectUrl('/operations'), headers: auth })).json();
+
+      writeFileSync(join(repo, 'src', 'app.ts'), 'mexi e não salvei\n');
+      const refused = await app.inject({ method: 'POST', url: projectUrl(`/operations/${op.id}/apply`), headers: auth, payload: {} });
+      expect(refused.statusCode).toBe(409);
+      expect(refused.json().error).toMatch(/não mexe no que você ainda não salvou/);
+      expect(readFileSync(join(repo, 'src', 'app.ts'), 'utf8')).toBe('mexi e não salvei\n');
+
+      const discarded = await app.inject({ method: 'POST', url: projectUrl(`/operations/${op.id}/discard`), headers: auth, payload: {} });
+      expect(discarded.json().operation.status).toBe('descartada');
+      expect(git('branch', '--list', 'vibeforge/*')).toBe('');
+      // Descartada não volta: aplicar agora é recusado.
+      expect((await app.inject({ method: 'POST', url: projectUrl(`/operations/${op.id}/apply`), headers: auth, payload: {} })).statusCode).toBe(409);
+    });
+
     it('o rápido pede ajuda: o inteligente entra com a pasta do projeto', async () => {
       const calls = await setupTeam('Li os arquivos.');
       localAgent.stream = async function* (options) {
@@ -1128,14 +1205,14 @@ describe('ponto de partida, apagar e verificação', () => {
       await app.inject({ method: 'PUT', url: `/api/providers/${id}`, headers: auth, payload: { enabled: true, model, apiKey: 'chave' } });
     }
     await app.inject({ method: 'PUT', url: '/api/providers/claude-code', headers: auth, payload: { enabled: true, model: 'sonnet' } });
-    await app.inject({ method: 'PUT', url: '/api/project', headers: auth, payload: { path: repo } });
+    await useProjectPath(repo);
     return calls;
   }
   const both = (rota: string) => `${block('src/rota.ts', rota)}\n${erase('LEGADO.md')}`;
   const ask = async () => say((await newConversation()).id as string, 'crie a rota e limpe o legado', 'smart');
   const finalText = (events: ChatStreamEvent[]) => (events.find((e) => e.type === 'done') as { message: { content: string } }).message.content;
   const branchOf = (text: string) => /branch `(vibeforge\/[^`]+)`/.exec(text)![1]!;
-  const useCheck = (command: string) => app.inject({ method: 'PUT', url: '/api/project/check', headers: auth, payload: { command } });
+  const useCheck = (command: string) => app.inject({ method: 'PATCH', url: projectUrl(), headers: auth, payload: { checkCommand: command } });
 
   it('as mudanças sem commit entram como ponto de partida, e a pasta continua igual', async () => {
     await setup();
@@ -1151,7 +1228,8 @@ describe('ponto de partida, apagar e verificação', () => {
     expect(events.some((e) => e.type === 'notice' && /1 mudança sua sem commit entra/.test(e.message))).toBe(true);
     expect(prompts.some((p) => p.includes('versao = 2; // sem commit'))).toBe(true);
     expect(git('show', `${branch}:src/app.ts`)).toBe('export const versao = 2; // sem commit');
-    expect(text).toMatch(/cópia da sua mudança sem commit\. Para trazer: faça o commit dela/);
+    expect(text).toMatch(/cópia da sua mudança sem commit: faça o commit dela antes de aplicar/);
+    expect(text).toMatch(/\*\*Aplicar\*\*/);
     // A pasta do usuário: a mudança continua lá, sem commit, e nada mais.
     expect(git('status', '--porcelain')).toBe('M src/app.ts');
     expect(git('rev-parse', '--abbrev-ref', 'HEAD')).toBe('main');
@@ -1226,21 +1304,20 @@ describe('ponto de partida, apagar e verificação', () => {
     expect(finalText(events)).toMatch(/\*\*Verificação passou\*\*/);
   });
 
-  it('a verificação só liga com projeto escolhido, e trocar de pasta desliga', async () => {
-    expect((await useCheck('pnpm test')).statusCode).toBe(409);
-    await app.inject({ method: 'PUT', url: '/api/project', headers: auth, payload: { path: repo } });
+  it('a verificação é de cada projeto', async () => {
+    await useProjectPath(repo);
     const on = await useCheck('pnpm test');
     expect(on.json().project.checkCommand).toBe('pnpm test');
-    // A mesma pasta de novo mantém o comando.
-    const same = await app.inject({ method: 'PUT', url: '/api/project', headers: auth, payload: { path: repo } });
-    expect(same.json().project.checkCommand).toBe('pnpm test');
+    const first = currentProjectId;
+    // Cadastrar a mesma pasta de novo devolve o mesmo projeto, com o comando.
+    expect((await useProjectPath(repo))!.json()).toMatchObject({ id: first, checkCommand: 'pnpm test' });
     const outro = join(dir, 'outro');
     mkdirSync(outro);
     execFileSync('git', ['init', '-q'], { cwd: outro });
-    writeFileSync(join(outro, 'a'), 'a');
     execFileSync('git', ['-c', 'user.name=x', '-c', 'user.email=x@x', 'commit', '-q', '--allow-empty', '-m', 'i'], { cwd: outro });
-    const other = await app.inject({ method: 'PUT', url: '/api/project', headers: auth, payload: { path: outro } });
-    expect(other.json().project.checkCommand).toBeNull();
+    expect((await useProjectPath(outro))!.json().checkCommand).toBeNull();
+    // Vazio desliga.
+    expect((await useCheck('')).json().project.checkCommand).toBeNull();
   });
 });
 
@@ -1261,7 +1338,7 @@ describe('memória do projeto', () => {
     git('commit', '-q', '-m', 'inicio');
   });
 
-  const useProject = () => app.inject({ method: 'PUT', url: '/api/project', headers: auth, payload: { path: repo } });
+  const useProject = () => useProjectPath(repo);
   const textOfLast = (events: ChatStreamEvent[]) => (events.find((e) => e.type === 'done') as { message: { content: string } }).message.content;
 
   /** Claude pela assinatura guardando o que recebeu; Groq e Gemini prontos como equipe. */
@@ -1284,7 +1361,7 @@ describe('memória do projeto', () => {
     return calls;
   }
 
-  it('"lembra que" sem projeto explica onde a memória fica, sem chamar IA', async () => {
+  it('"lembra que" numa conversa solta explica onde a memória fica, sem chamar IA', async () => {
     let called = false;
     localAgent.stream = async function* () {
       called = true;
@@ -1292,7 +1369,7 @@ describe('memória do projeto', () => {
     };
     const id = (await newConversation()).id as string;
     const events = await say(id, 'lembra que a gente sempre usa pnpm');
-    expect(textOf(events)).toMatch(/escolha a pasta do projeto/);
+    expect(textOf(events)).toMatch(/não está em nenhum projeto/);
     expect(called).toBe(false);
     expect((events.find((e) => e.type === 'done') as { message: { provider: null } }).message.provider).toBeNull();
   });
@@ -1304,7 +1381,7 @@ describe('memória do projeto', () => {
 
     const ack = await say(id, 'lembra que a gente sempre usa pnpm');
     expect(textOf(ack)).toMatch(/Anotado como fixo: “a gente sempre usa pnpm”/);
-    const view = (await app.inject({ method: 'GET', url: '/api/memory', headers: auth })).json();
+    const view = (await app.inject({ method: 'GET', url: projectUrl('/memory'), headers: auth })).json();
     expect(view.pending).toMatchObject([{ kind: 'remember', text: 'a gente sempre usa pnpm' }]);
 
     await say(id, 'como eu instalo as dependências do projeto inteiro?', 'smart');
@@ -1413,7 +1490,7 @@ describe('memória do projeto', () => {
     expect(git('show', `${branch}:AGENTS.md`)).toContain('.vibeforge/memoria.md');
 
     // A fila do chat foi gravada e esvaziou; a pasta do usuário não ganhou nada.
-    expect((await app.inject({ method: 'GET', url: '/api/memory', headers: auth })).json().pending).toEqual([]);
+    expect((await app.inject({ method: 'GET', url: projectUrl('/memory'), headers: auth })).json().pending).toEqual([]);
     expect(existsSync(join(repo, '.vibeforge'))).toBe(false);
     expect(existsSync(join(repo, 'CLAUDE.md'))).toBe(false);
   });
@@ -1458,11 +1535,11 @@ describe('memória do projeto', () => {
     await useProject();
     const id = (await newConversation()).id as string;
     await say(id, 'lembra que o deploy é na Vercel');
-    const res = await app.inject({ method: 'POST', url: '/api/memory/save', headers: auth, payload: {} });
+    const res = await app.inject({ method: 'POST', url: projectUrl('/memory/save'), headers: auth, payload: {} });
     const branch = res.json().branch as string;
     expect(branch).toMatch(/^vibeforge\/.*memoria-do-projeto/);
     expect(git('show', `${branch}:.vibeforge/memoria.md`)).toContain('o deploy é na Vercel');
-    expect(res.json().settings.project.memory.pending).toBe(0);
+    expect(res.json().overview.status.memory.pending).toBe(0);
     expect(existsSync(join(repo, '.vibeforge'))).toBe(false);
   });
 
@@ -1473,7 +1550,7 @@ describe('memória do projeto', () => {
     await say(id, 'lembra que a gente sempre usa pnpm');
     await say(id, 'explique a arquitetura do projeto em detalhes', 'smart');
     await app.inject({ method: 'POST', url: `/api/conversations/${id}/regenerate`, headers: auth, payload: { mode: 'smart' } });
-    const metrics = (await app.inject({ method: 'GET', url: '/api/metrics', headers: auth })).json();
+    const metrics = (await app.inject({ method: 'GET', url: projectUrl('/metrics'), headers: auth })).json();
     expect(metrics.withMemory.responses).toBe(2);
     // Read e Grep contam como leitura do projeto; Bash não.
     expect(metrics.withMemory.avgProjectReads).toBe(2);
@@ -1523,7 +1600,7 @@ describe('mapa do projeto', () => {
       await app.inject({ method: 'PUT', url: `/api/providers/${id}`, headers: auth, payload: { enabled: true, model, apiKey: 'chave' } });
     }
     await app.inject({ method: 'PUT', url: '/api/providers/claude-code', headers: auth, payload: { enabled: true, model: 'sonnet' } });
-    await app.inject({ method: 'PUT', url: '/api/project', headers: auth, payload: { path: repo } });
+    await useProjectPath(repo);
     return calls;
   }
 
@@ -1562,7 +1639,7 @@ describe('mapa do projeto', () => {
     models.groq = responder(() => json, prompts);
     models.gemini = responder(() => json, prompts);
 
-    const res = await app.inject({ method: 'POST', url: '/api/memory/map', headers: auth, payload: {} });
+    const res = await app.inject({ method: 'POST', url: projectUrl('/memory/map'), headers: auth, payload: {} });
     expect(res.statusCode).toBe(200);
     expect(res.json().message).toMatch(/2 pastas descritas/);
     // A IA viu os arquivos e as funções de cada pasta.
@@ -1583,7 +1660,7 @@ describe('mapa do projeto', () => {
     });
     models.groq = responder(() => json);
 
-    const res = await app.inject({ method: 'POST', url: '/api/memory/map', headers: auth, payload: {} });
+    const res = await app.inject({ method: 'POST', url: projectUrl('/memory/map'), headers: auth, payload: {} });
     expect(res.statusCode).toBe(200);
     expect(res.json().message).toMatch(/pasta descrita/);
     // O motivo da falha aparece, em vez de sumir.
@@ -1601,7 +1678,7 @@ describe('mapa do projeto', () => {
     models.gemini = quebrado;
     models.groq = quebrado;
 
-    const res = await app.inject({ method: 'POST', url: '/api/memory/map', headers: auth, payload: {} });
+    const res = await app.inject({ method: 'POST', url: projectUrl('/memory/map'), headers: auth, payload: {} });
     expect(res.statusCode).toBe(200);
     expect(res.json().message).toMatch(/Nenhuma pasta foi descrita/);
     expect(res.json().message).toMatch(/sem internet/);
@@ -1614,8 +1691,8 @@ describe('mapa do projeto', () => {
       yield 'ok';
     };
     await app.inject({ method: 'PUT', url: '/api/providers/claude-code', headers: auth, payload: { enabled: true, model: 'sonnet' } });
-    await app.inject({ method: 'PUT', url: '/api/project', headers: auth, payload: { path: repo } });
-    const res = await app.inject({ method: 'POST', url: '/api/memory/map', headers: auth, payload: {} });
+    await useProjectPath(repo);
+    const res = await app.inject({ method: 'POST', url: projectUrl('/memory/map'), headers: auth, payload: {} });
     expect(res.statusCode).toBe(409);
     expect(res.json().error).toMatch(/Groq ou o Gemini/);
   });
@@ -1761,20 +1838,22 @@ describe('escolher a pasta e criar o git', () => {
     expect((await folders(join(base, 'com-git'))).isRepo).toBe(true);
   });
 
-  it('cria o git na pasta e já deixa ela como projeto ativo', async () => {
-    const res = await app.inject({ method: 'POST', url: '/api/project/init', headers: auth, payload: { path: join(base, 'sem-git') } });
-    expect(res.statusCode).toBe(200);
-    const body = res.json();
-    expect(body).toMatchObject({ files: 3, gitignoreCreated: true, warning: null });
-    expect(body.settings.project).toMatchObject({ name: 'sem-git', branch: 'main', error: null });
+  const createFrom = (path: string, init = false) =>
+    app.inject({ method: 'POST', url: '/api/projects', headers: auth, payload: { kind: 'pasta', path, init } });
+
+  it('pasta sem git: só vira projeto quando a pessoa pede para criar o git', async () => {
+    expect((await createFrom(join(base, 'sem-git'))).json().error).toMatch(/não é um repositório git/);
+    const res = await createFrom(join(base, 'sem-git'), true);
+    expect(res.statusCode).toBe(201);
+    expect(res.json()).toMatchObject({ name: 'sem-git', origin: 'pasta' });
     expect(sh(join(base, 'sem-git'), 'log', '--format=%s', '-1')).toBe('Primeiro commit');
     expect(readFileSync(join(base, 'sem-git', '.gitignore'), 'utf8')).toContain('node_modules/');
   });
 
-  it('pasta que já é repositório não é recriada', async () => {
-    const res = await app.inject({ method: 'POST', url: '/api/project/init', headers: auth, payload: { path: join(base, 'com-git') } });
-    expect(res.statusCode).toBe(400);
-    expect(res.json().error).toMatch(/já faz parte de um repositório/);
+  it('pasta que já é repositório entra direto, sem recriar o git', async () => {
+    const res = await createFrom(join(base, 'com-git'), true);
+    expect(res.statusCode).toBe(201);
+    expect(sh(join(base, 'com-git'), 'rev-list', '--count', 'HEAD')).toBe('1');
   });
 });
 
@@ -1949,5 +2028,170 @@ describe('anexos', () => {
     expect(existsSync(join(dir, 'anexos', `${att}.png`))).toBe(false);
     // O que foi enviado numa mensagem fica.
     expect(existsSync(join(dir, 'anexos', `${used}.png`))).toBe(true);
+  });
+});
+
+describe('projetos', () => {
+  const sh = (cwd: string, ...args: string[]) =>
+    execFileSync('git', args, { cwd, encoding: 'utf8', env: { ...process.env, GIT_CONFIG_GLOBAL: '/dev/null' } }).trim();
+  const makeRepo = (name: string) => {
+    const root = join(dir, name);
+    mkdirSync(join(root, 'src'), { recursive: true });
+    sh(root, 'init', '-q', '-b', 'main');
+    sh(root, 'config', 'user.name', 'Rafael');
+    sh(root, 'config', 'user.email', 'r@x');
+    writeFileSync(join(root, 'src', 'app.ts'), `export const nome = '${name}';\n`);
+    sh(root, 'add', '-A');
+    sh(root, 'commit', '-q', '-m', 'inicio');
+    return root;
+  };
+  const real = (path: string) => execFileSync('realpath', [path], { encoding: 'utf8' }).trim();
+  const create = (payload: Record<string, unknown>) => app.inject({ method: 'POST', url: '/api/projects', headers: auth, payload });
+
+  it('cada sessão trabalha na pasta do seu projeto, e a conversa solta não vê pasta nenhuma', async () => {
+    const dirs: Array<string | undefined> = [];
+    localAgent.stream = async function* (options) {
+      dirs.push(options.projectDir);
+      yield 'ok';
+    };
+    await app.inject({ method: 'PUT', url: '/api/providers/claude-code', headers: auth, payload: { enabled: true, model: 'sonnet' } });
+    const loja = (await create({ kind: 'pasta', path: makeRepo('loja') })).json();
+    const blog = (await create({ kind: 'pasta', path: makeRepo('blog') })).json();
+    const conv = async (projectId?: string) =>
+      (await app.inject({ method: 'POST', url: '/api/conversations', headers: auth, payload: projectId ? { projectId } : {} })).json();
+    const a = await conv(loja.id);
+    const b = await conv(blog.id);
+    const solta = await conv();
+    expect([a.projectId, b.projectId, solta.projectId]).toEqual([loja.id, blog.id, null]);
+
+    await say(a.id, 'o que tem no projeto?', 'smart');
+    await say(b.id, 'o que tem no projeto?', 'smart');
+    await say(solta.id, 'o que tem no projeto?', 'smart');
+    expect(dirs).toEqual([real(join(dir, 'loja')), real(join(dir, 'blog')), undefined]);
+
+    // A lista mostra as sessões de cada um, e quem foi usado por último vem primeiro.
+    const list = (await app.inject({ url: '/api/projects', headers: auth })).json();
+    expect(list.map((p: { name: string; sessions: number }) => [p.name, p.sessions])).toEqual([
+      ['blog', 1],
+      ['loja', 1],
+    ]);
+  });
+
+  it('a sessão muda de projeto, ou vira solta', async () => {
+    const loja = (await create({ kind: 'pasta', path: makeRepo('loja') })).json();
+    const c = (await app.inject({ method: 'POST', url: '/api/conversations', headers: auth, payload: {} })).json();
+    const move = (projectId: string | null) => app.inject({ method: 'PATCH', url: `/api/conversations/${c.id}`, headers: auth, payload: { projectId } });
+    expect((await move(loja.id)).json().projectId).toBe(loja.id);
+    expect((await move(null)).json().projectId).toBeNull();
+    expect((await move('00000000-0000-4000-8000-000000000000')).statusCode).toBe(404);
+  });
+
+  it('do zero: cria a pasta em ~/VibeForge com git, e renomear não mexe na pasta', async () => {
+    const res = await create({ kind: 'novo', name: 'Loja da Rafa' });
+    expect(res.statusCode).toBe(201);
+    const project = res.json();
+    expect(project).toMatchObject({ name: 'Loja da Rafa', origin: 'novo' });
+    expect(project.path).toBe(real(join(dir, 'VibeForge', 'loja-da-rafa')));
+    const overview = (await app.inject({ url: `/api/projects/${project.id}`, headers: auth })).json();
+    expect(overview.status).toMatchObject({ branch: 'main', error: null });
+    const renamed = await app.inject({ method: 'PATCH', url: `/api/projects/${project.id}`, headers: auth, payload: { name: 'Loja' } });
+    expect(renamed.json().project.name).toBe('Loja');
+    expect(existsSync(project.path)).toBe(true);
+  });
+
+  it('GitHub: só endereço https, com explicação', async () => {
+    const res = await create({ kind: 'github', url: 'file:///etc' });
+    expect(res.statusCode).toBe(400);
+    expect(res.json().error).toMatch(/https/);
+  });
+
+  it('pasta arrastada: chega arquivo por arquivo, pula dependências e vira projeto com git', async () => {
+    const started = await app.inject({ method: 'POST', url: '/api/projects/import', headers: auth, payload: { name: 'Regional Progression' } });
+    expect(started.statusCode).toBe(201);
+    const { id } = started.json();
+    const put = (path: string, body: string) =>
+      app.inject({
+        method: 'PUT',
+        url: `/api/projects/import/${id}?path=${encodeURIComponent(path)}`,
+        headers: { ...auth, 'content-type': 'application/octet-stream' },
+        payload: Buffer.from(body),
+      });
+    expect((await put('src/main.cpp', 'int main(){}')).json()).toEqual({ ok: true });
+    expect((await put('RegionalProgression.sln', 'sln')).json()).toEqual({ ok: true });
+    expect((await put('node_modules/x.js', 'x')).json()).toEqual({ ok: true, skipped: true });
+    expect((await put('../../fora.txt', 'x')).json()).toMatchObject({ ok: false });
+    const done = await app.inject({ method: 'POST', url: `/api/projects/import/${id}/finish`, headers: auth, payload: {} });
+    expect(done.statusCode).toBe(201);
+    const body = done.json();
+    expect(body).toMatchObject({ files: 2, skipped: 1, project: { name: 'Regional Progression', origin: 'copia' } });
+    expect(readFileSync(join(body.project.path, 'src', 'main.cpp'), 'utf8')).toBe('int main(){}');
+    expect(sh(body.project.path, 'log', '--format=%s', '-1')).toBe('Primeiro commit');
+    expect(existsSync(join(dir, 'fora.txt'))).toBe(false);
+    // Terminada, a cópia fecha.
+    expect((await put('outro.txt', 'x')).statusCode).toBe(404);
+  });
+
+  it('arquivo grande da pasta arrastada passa do limite dos anexos (10 MB), até 50 MB', async () => {
+    const { id } = (await app.inject({ method: 'POST', url: '/api/projects/import', headers: auth, payload: { name: 'Jogo' } })).json();
+    const res = await app.inject({
+      method: 'PUT',
+      url: `/api/projects/import/${id}?path=assets%2Fmundo.bin`,
+      headers: { ...auth, 'content-type': 'application/octet-stream' },
+      payload: Buffer.alloc(12 * 1024 * 1024, 1),
+    });
+    expect(res.json()).toEqual({ ok: true });
+    // Arquivo vazio também é arquivo (um __init__.py, por exemplo).
+    const empty = await app.inject({
+      method: 'PUT',
+      url: `/api/projects/import/${id}?path=pkg%2F__init__.py`,
+      headers: { ...auth, 'content-type': 'application/octet-stream' },
+      payload: Buffer.alloc(0),
+    });
+    expect(empty.json()).toEqual({ ok: true });
+  });
+
+  it('tirar o projeto do forge solta as sessões e não apaga a pasta', async () => {
+    const root = makeRepo('loja');
+    const project = (await create({ kind: 'pasta', path: root })).json();
+    const c = (await app.inject({ method: 'POST', url: '/api/conversations', headers: auth, payload: { projectId: project.id } })).json();
+    expect((await app.inject({ method: 'DELETE', url: `/api/projects/${project.id}`, headers: auth })).statusCode).toBe(200);
+    expect((await app.inject({ url: '/api/projects', headers: auth })).json()).toEqual([]);
+    const conversations = (await app.inject({ url: '/api/conversations', headers: auth })).json();
+    expect(conversations.find((x: { id: string }) => x.id === c.id).projectId).toBeNull();
+    expect(existsSync(join(root, 'src', 'app.ts'))).toBe(true);
+  });
+
+  it('abrir a pasta chama o gerenciador de arquivos com o caminho do projeto', async () => {
+    const project = (await create({ kind: 'pasta', path: makeRepo('loja') })).json();
+    await app.inject({ method: 'POST', url: `/api/projects/${project.id}/open-folder`, headers: auth, payload: {} });
+    expect(openedFolders).toEqual([project.path]);
+  });
+
+  it('branch do forge sem registro aparece no histórico, e merge feito pelo terminal conta como aplicada', async () => {
+    const root = makeRepo('loja');
+    const project = (await create({ kind: 'pasta', path: root })).json();
+    sh(root, 'checkout', '-q', '-b', 'vibeforge/20261209-1010-memoria-do-projeto');
+    writeFileSync(join(root, 'nota.md'), 'x');
+    sh(root, 'add', '-A');
+    sh(root, 'commit', '-q', '-m', 'VibeForge: memória do projeto');
+    sh(root, 'checkout', '-q', 'main');
+    const ops = async () => (await app.inject({ url: `/api/projects/${project.id}/operations`, headers: auth })).json();
+    const [found] = await ops();
+    expect(found).toMatchObject({ kind: 'antiga', title: 'memória do projeto', status: 'aguardando', files: 1, branch: 'vibeforge/20261209-1010-memoria-do-projeto' });
+    // Uma vez só, mesmo listando de novo.
+    expect(await ops()).toHaveLength(1);
+    sh(root, 'merge', '-q', '--no-ff', '-m', 'merge manual', 'vibeforge/20261209-1010-memoria-do-projeto');
+    expect((await ops())[0]).toMatchObject({ status: 'aplicada', note: expect.stringMatching(/fora do VibeForge/) });
+  });
+
+  it('"Salvar memória agora" entra no histórico como entrega de memória', async () => {
+    const root = makeRepo('loja');
+    currentProjectId = (await create({ kind: 'pasta', path: root })).json().id;
+    await app.inject({ method: 'PUT', url: '/api/providers/claude-code', headers: auth, payload: { enabled: true, model: 'sonnet' } });
+    await say((await newConversation()).id as string, 'lembra que a gente usa pnpm');
+    const saved = await app.inject({ method: 'POST', url: projectUrl('/memory/save'), headers: auth, payload: {} });
+    expect(saved.json().branch).toMatch(/^vibeforge\//);
+    const [op] = (await app.inject({ url: projectUrl('/operations'), headers: auth })).json();
+    expect(op).toMatchObject({ kind: 'memoria', title: 'Memória do projeto', status: 'aguardando' });
   });
 });

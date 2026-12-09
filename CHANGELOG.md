@@ -1,5 +1,16 @@
 # Registro de mudanças
 
+## 0.17.0 — Projetos
+
+- **O VibeForge agora é organizado por projeto.** Cada um tem as suas sessões, a sua memória, o seu mapa, a sua verificação, a sua conta de economia e o histórico do que a equipe entregou. A sessão leva o projeto junto: abriu, o Claude já trabalha nele.
+- **Barra lateral por projeto**, com as sessões de cada um e quantas entregas esperam você. Conversa que não é de projeto fica em "Conversas soltas", e dá para mudar uma sessão de projeto pelo topo do chat.
+- **Tela do projeto:** pasta e branch, Abrir pasta, Nova sessão, Entregas, Sessões, Memória e Verificação.
+- **Novo projeto de quatro jeitos:** pasta do PC (onde ela está), pasta arrastada (vira uma cópia com git em `~/VibeForge`), GitHub (só https, sem token no link) e do zero.
+- **Entregas com Ver mudanças, Aplicar, Desfazer e Descartar.** Aplicar é um merge na sua branch, só com a pasta limpa e abortado inteiro em conflito; desfazer é um commit que inverte; descartar apaga a branch. Branches antigas do forge entram no histórico, e o que foi mesclado pelo terminal é reconhecido.
+- **O projeto ativo de antes vira um projeto**, e as conversas que existiam entram nele.
+- O mapa lê também **C, C++ e Lua**.
+- Configurações ficam só com as IAs.
+
 ## 0.16.3 — `pnpm verificar`
 
 - Um comando só para tipos e testes, que também serve de comando de verificação do próprio VibeForge.

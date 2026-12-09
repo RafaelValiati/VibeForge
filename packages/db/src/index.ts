@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import { mkdirSync } from 'node:fs';
-import { dirname, join, resolve } from 'node:path';
+import { basename, dirname, join, resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { createClient, type Client } from '@libsql/client';
 import { and, asc, desc, eq, inArray, isNull, sql } from 'drizzle-orm';
@@ -14,6 +14,11 @@ import type {
   MetricsGroup,
   ModelHealth,
   ModelStats,
+  Operation,
+  OperationKind,
+  OperationStatus,
+  Project,
+  ProjectOrigin,
   ProviderId,
   RoutingSettings,
   Tier,
@@ -49,7 +54,16 @@ export interface PendingMemory {
   createdAt: number;
 }
 
+/** O que o servidor precisa de uma operação, além do que a tela mostra. */
+export interface OperationRow extends Operation {
+  base: string | null;
+  tip: string | null;
+  mergeCommit: string | null;
+  revertCommit: string | null;
+}
+
 export interface ResponseMetrics {
+  projectId?: string | null;
   messageId: string;
   tier: Tier;
   memoryChars: number;
@@ -70,6 +84,7 @@ export interface ProviderSettingsRow {
 const conversationColumns = {
   id: schema.conversations.id,
   title: schema.conversations.title,
+  projectId: schema.conversations.projectId,
   createdAt: schema.conversations.createdAt,
   updatedAt: schema.conversations.updatedAt,
 };
@@ -104,6 +119,7 @@ export class Store {
     const store = new Store(client);
     await migrate(store.db, { migrationsFolder: MIGRATIONS });
     await store.ensureLocalActor();
+    await store.adoptLegacyProject(LOCAL_ACTOR);
     return store;
   }
 
@@ -132,6 +148,16 @@ export class Store {
       .orderBy(desc(schema.conversations.updatedAt));
   }
 
+  /** Muda a sessão de projeto (null: vira conversa solta). Falso se o projeto não for do usuário. */
+  async moveConversation(actor: Actor, id: string, projectId: string | null): Promise<boolean> {
+    if (projectId && !(await this.getProject(actor, projectId))) return false;
+    await this.db
+      .update(schema.conversations)
+      .set({ projectId })
+      .where(and(owned(schema.conversations, actor), eq(schema.conversations.id, id)));
+    return true;
+  }
+
   async getConversation(actor: Actor, id: string): Promise<Conversation | undefined> {
     const rows = await this.db
       .select(conversationColumns)
@@ -141,12 +167,13 @@ export class Store {
     return rows[0];
   }
 
-  async createConversation(actor: Actor, title = 'Nova conversa'): Promise<Conversation> {
+  async createConversation(actor: Actor, title = 'Nova conversa', projectId: string | null = null): Promise<Conversation> {
     const now = Date.now();
-    const row = { id: randomUUID(), title, createdAt: now, updatedAt: now };
+    const row = { id: randomUUID(), title, projectId, createdAt: now, updatedAt: now };
     await this.db
       .insert(schema.conversations)
       .values({ ...row, workspaceId: actor.workspaceId, userId: actor.userId });
+    if (projectId) await this.touchProject(actor, projectId);
     return row;
   }
 
@@ -368,7 +395,7 @@ export class Store {
   async recordMetrics(actor: Actor, row: ResponseMetrics): Promise<void> {
     await this.db
       .insert(schema.responseMetrics)
-      .values({ ...row, workspaceId: actor.workspaceId, userId: actor.userId, createdAt: Date.now() })
+      .values({ ...row, projectId: row.projectId ?? null, workspaceId: actor.workspaceId, userId: actor.userId, createdAt: Date.now() })
       .onConflictDoNothing();
   }
 
@@ -381,7 +408,11 @@ export class Store {
   }
 
   /** Respostas do Inteligente desde `since`, separadas em com memória e sem memória. */
-  async metricsSummary(actor: Actor, since: number): Promise<{ withMemory: MetricsGroup; withoutMemory: MetricsGroup }> {
+  async metricsSummary(
+    actor: Actor,
+    since: number,
+    projectId?: string,
+  ): Promise<{ withMemory: MetricsGroup; withoutMemory: MetricsGroup }> {
     const rows = await this.db
       .select({
         memoryChars: schema.responseMetrics.memoryChars,
@@ -397,6 +428,7 @@ export class Store {
           owned(schema.responseMetrics, actor),
           eq(schema.responseMetrics.tier, 'smart'),
           sql`${schema.responseMetrics.createdAt} >= ${since}`,
+          projectId ? eq(schema.responseMetrics.projectId, projectId) : undefined,
         ),
       );
     const group = (list: typeof rows): MetricsGroup => {
@@ -417,44 +449,222 @@ export class Store {
     return { withMemory: group(rows.filter((r) => r.memoryChars > 0)), withoutMemory: group(rows.filter((r) => r.memoryChars === 0)) };
   }
 
-  // ---------- Projeto ----------
+  // ---------- Projetos ----------
 
-  async getProjectPath(actor: Actor): Promise<string | null> {
-    return (await this.getProject(actor))?.path ?? null;
+  private projectColumns() {
+    const p = schema.projects;
+    return {
+      id: p.id,
+      name: p.name,
+      path: p.path,
+      origin: p.origin,
+      checkCommand: p.checkCommand,
+      createdAt: p.createdAt,
+      openedAt: p.openedAt,
+      // Nome da tabela por extenso: dentro da subconsulta, uma coluna sem tabela seria a da subconsulta.
+      waiting: sql<number>`(select count(*) from operations o where o.project_id = projects.id and o.status = 'aguardando')`,
+      sessions: sql<number>`(select count(*) from conversations c where c.project_id = projects.id)`,
+    };
   }
 
-  async getProject(actor: Actor): Promise<{ path: string; checkCommand: string | null } | null> {
+  private static project(row: Omit<Project, 'waiting' | 'sessions'> & { waiting: unknown; sessions: unknown }): Project {
+    return { ...row, origin: row.origin as ProjectOrigin, waiting: Number(row.waiting), sessions: Number(row.sessions) };
+  }
+
+  /** Os projetos, do usado por último para o mais antigo. */
+  async listProjects(actor: Actor): Promise<Project[]> {
     const rows = await this.db
+      .select(this.projectColumns())
+      .from(schema.projects)
+      .where(owned(schema.projects, actor))
+      .orderBy(desc(schema.projects.openedAt));
+    return rows.map(Store.project);
+  }
+
+  async getProject(actor: Actor, id: string): Promise<Project | null> {
+    const rows = await this.db
+      .select(this.projectColumns())
+      .from(schema.projects)
+      .where(and(owned(schema.projects, actor), eq(schema.projects.id, id)))
+      .limit(1);
+    return rows[0] ? Store.project(rows[0]) : null;
+  }
+
+  async findProjectByPath(actor: Actor, path: string): Promise<Project | null> {
+    const rows = await this.db
+      .select({ id: schema.projects.id })
+      .from(schema.projects)
+      .where(and(owned(schema.projects, actor), eq(schema.projects.path, path)))
+      .limit(1);
+    return rows[0] ? this.getProject(actor, rows[0].id) : null;
+  }
+
+  /** Cadastra a pasta como projeto. A mesma pasta duas vezes devolve o projeto que já existe. */
+  async createProject(actor: Actor, input: { name: string; path: string; origin: ProjectOrigin }): Promise<Project> {
+    const existing = await this.findProjectByPath(actor, input.path);
+    if (existing) {
+      await this.touchProject(actor, existing.id);
+      return (await this.getProject(actor, existing.id))!;
+    }
+    const now = Date.now();
+    const id = randomUUID();
+    await this.db.insert(schema.projects).values({
+      id,
+      workspaceId: actor.workspaceId,
+      userId: actor.userId,
+      name: input.name,
+      path: input.path,
+      origin: input.origin,
+      createdAt: now,
+      updatedAt: now,
+      openedAt: now,
+    });
+    return (await this.getProject(actor, id))!;
+  }
+
+  async updateProject(actor: Actor, id: string, patch: { name?: string; checkCommand?: string | null }): Promise<void> {
+    const set: Partial<typeof schema.projects.$inferInsert> = { updatedAt: Date.now() };
+    if (patch.name !== undefined) set.name = patch.name;
+    if (patch.checkCommand !== undefined) set.checkCommand = patch.checkCommand;
+    await this.db.update(schema.projects).set(set).where(and(owned(schema.projects, actor), eq(schema.projects.id, id)));
+  }
+
+  /** O projeto foi usado agora: sobe na lista. */
+  async touchProject(actor: Actor, id: string): Promise<void> {
+    await this.db
+      .update(schema.projects)
+      .set({ openedAt: Date.now() })
+      .where(and(owned(schema.projects, actor), eq(schema.projects.id, id)));
+  }
+
+  /** Tira o projeto do forge. A pasta não é tocada; as sessões viram conversas soltas. */
+  async deleteProject(actor: Actor, id: string): Promise<void> {
+    await this.db
+      .update(schema.conversations)
+      .set({ projectId: null })
+      .where(and(owned(schema.conversations, actor), eq(schema.conversations.projectId, id)));
+    await this.db.delete(schema.projects).where(and(owned(schema.projects, actor), eq(schema.projects.id, id)));
+  }
+
+  /**
+   * Antes dos projetos, havia um único "projeto ativo". Na primeira abertura depois da
+   * mudança, ele vira um projeto de verdade e leva junto as conversas que já existiam.
+   */
+  async adoptLegacyProject(actor: Actor): Promise<void> {
+    const legacy = await this.db
       .select({ path: schema.projectSettings.path, checkCommand: schema.projectSettings.checkCommand })
       .from(schema.projectSettings)
       .where(owned(schema.projectSettings, actor))
       .limit(1);
-    return rows[0] ?? null;
-  }
-
-  /** Liga (com um comando) ou desliga (null) a verificação do projeto ativo. */
-  async saveCheckCommand(actor: Actor, command: string | null): Promise<void> {
+    const row = legacy[0];
+    if (!row) return;
+    const project = await this.createProject(actor, { name: basename(row.path) || row.path, path: row.path, origin: 'pasta' });
+    if (row.checkCommand) await this.updateProject(actor, project.id, { checkCommand: row.checkCommand });
     await this.db
-      .update(schema.projectSettings)
-      .set({ checkCommand: command, updatedAt: Date.now() })
-      .where(owned(schema.projectSettings, actor));
+      .update(schema.conversations)
+      .set({ projectId: project.id })
+      .where(and(owned(schema.conversations, actor), isNull(schema.conversations.projectId)));
+    await this.db.delete(schema.projectSettings).where(owned(schema.projectSettings, actor));
   }
 
-  async saveProjectPath(actor: Actor, path: string | null): Promise<void> {
-    if (path === null) {
-      await this.db.delete(schema.projectSettings).where(owned(schema.projectSettings, actor));
-      return;
-    }
+  // ---------- Histórico do projeto ----------
+
+  private operationColumns() {
+    const o = schema.operations;
+    return {
+      id: o.id,
+      projectId: o.projectId,
+      conversationId: o.conversationId,
+      kind: o.kind,
+      title: o.title,
+      branch: o.branch,
+      files: o.files,
+      check: o.check,
+      status: o.status,
+      target: o.target,
+      note: o.note,
+      createdAt: o.createdAt,
+      updatedAt: o.updatedAt,
+      base: o.base,
+      tip: o.tip,
+      mergeCommit: o.mergeCommit,
+      revertCommit: o.revertCommit,
+    };
+  }
+
+  async addOperation(
+    actor: Actor,
+    input: {
+      projectId: string;
+      conversationId?: string | null;
+      kind: OperationKind;
+      title: string;
+      branch: string;
+      base: string | null;
+      tip: string | null;
+      files: number;
+      check?: 'passou' | 'falhou' | null;
+      note?: string | null;
+      createdAt?: number;
+    },
+  ): Promise<OperationRow> {
     const now = Date.now();
-    // Outra pasta desliga a verificação: o comando era do projeto anterior.
-    const same = (await this.getProject(actor))?.path === path;
+    const id = randomUUID();
+    await this.db.insert(schema.operations).values({
+      id,
+      workspaceId: actor.workspaceId,
+      userId: actor.userId,
+      projectId: input.projectId,
+      conversationId: input.conversationId ?? null,
+      kind: input.kind,
+      title: input.title,
+      branch: input.branch,
+      base: input.base,
+      tip: input.tip,
+      files: input.files,
+      check: input.check ?? null,
+      status: 'aguardando',
+      note: input.note ?? null,
+      createdAt: input.createdAt ?? now,
+      updatedAt: now,
+    });
+    return (await this.getOperation(actor, id))!;
+  }
+
+  async listOperations(actor: Actor, projectId: string): Promise<OperationRow[]> {
+    const rows = await this.db
+      .select(this.operationColumns())
+      .from(schema.operations)
+      .where(and(owned(schema.operations, actor), eq(schema.operations.projectId, projectId)))
+      .orderBy(desc(schema.operations.createdAt));
+    return rows as OperationRow[];
+  }
+
+  async getOperation(actor: Actor, id: string): Promise<OperationRow | null> {
+    const rows = await this.db
+      .select(this.operationColumns())
+      .from(schema.operations)
+      .where(and(owned(schema.operations, actor), eq(schema.operations.id, id)))
+      .limit(1);
+    return (rows[0] as OperationRow | undefined) ?? null;
+  }
+
+  async updateOperation(
+    actor: Actor,
+    id: string,
+    patch: {
+      status?: OperationStatus;
+      tip?: string | null;
+      target?: string | null;
+      mergeCommit?: string | null;
+      revertCommit?: string | null;
+      note?: string | null;
+    },
+  ): Promise<void> {
     await this.db
-      .insert(schema.projectSettings)
-      .values({ workspaceId: actor.workspaceId, userId: actor.userId, path, updatedAt: now })
-      .onConflictDoUpdate({
-        target: [schema.projectSettings.workspaceId, schema.projectSettings.userId],
-        set: same ? { updatedAt: now } : { path, checkCommand: null, updatedAt: now },
-      });
+      .update(schema.operations)
+      .set({ ...patch, updatedAt: Date.now() })
+      .where(and(owned(schema.operations, actor), eq(schema.operations.id, id)));
   }
 
   async getRouting(actor: Actor): Promise<RoutingSettings> {

@@ -23,6 +23,31 @@ describe('extractSymbols', () => {
     expect(extractSymbols('app/models.py', code)).toEqual(['publica', 'Modelo']);
   });
 
+  it('C e C++: classes com corpo e funções definidas no topo, sem confundir com if/for', () => {
+    const code = [
+      'class Forward;',
+      'class RegionalProgression : public Mod {',
+      'struct Config {',
+      'void RegionalProgression::OnTick(float dt) {',
+      'static int contarRegioes(const World* w) {',
+      'extern "C" __declspec(dllexport) void ModInit() {',
+      'int main() {',
+      '  if (x) {',
+      'for (int i = 0; i < n; i++) {',
+      'void declarada(int a);',
+    ].join('\n');
+    expect(extractSymbols('src/mod.cpp', code)).toEqual(['RegionalProgression', 'Config', 'RegionalProgression::OnTick', 'contarRegioes', 'ModInit', 'main']);
+  });
+
+  it('Lua: funções, locais e de tabela', () => {
+    expect(extractSymbols('mod.lua', 'function iniciar()\nlocal function ajuda()\nfunction M.rodar()\nfunction obj:parar()')).toEqual([
+      'iniciar',
+      'ajuda',
+      'M.rodar',
+      'obj:parar',
+    ]);
+  });
+
   it('Go, Rust, Kotlin, PHP e Ruby', () => {
     expect(extractSymbols('a.go', 'func Rodar() {}\nfunc (s *Srv) Parar() {}\nfunc interna() {}\ntype Config struct{}')).toEqual(['Rodar', 'Parar', 'Config']);
     expect(extractSymbols('a.rs', 'pub fn iniciar() {}\npub(crate) struct Estado;\nfn privada() {}')).toEqual(['iniciar', 'Estado']);

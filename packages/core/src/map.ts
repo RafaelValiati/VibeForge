@@ -23,7 +23,7 @@ export interface MapFolder {
   description: string | null;
 }
 
-export const CODE_FILE = /\.(ts|tsx|mts|cts|js|jsx|mjs|cjs|vue|svelte|py|go|rs|java|kt|kts|cs|php|rb)$/i;
+export const CODE_FILE = /\.(ts|tsx|mts|cts|js|jsx|mjs|cjs|vue|svelte|py|go|rs|java|kt|kts|cs|php|rb|c|h|cc|cpp|cxx|hh|hpp|hxx|lua)$/i;
 /** O que o Inteligente recebe do mapa em cada mensagem. */
 export const MAP_BUDGET = 3_500;
 
@@ -74,6 +74,18 @@ export function extractSymbols(path: string, content: string): string[] {
     names = matches(content, /^\s*(?:final\s+|abstract\s+)?(?:class|interface|trait)\s+(\w+)|^\s*function\s+(\w+)/gm);
   } else if (ext === 'rb') {
     names = matches(content, /^\s*(?:class|module)\s+([A-Z]\w*)|^\s*def\s+(?:self\.)?([a-z_]\w*[?!]?)/gm);
+  } else if (['c', 'h', 'cc', 'cpp', 'cxx', 'hh', 'hpp', 'hxx'].includes(ext)) {
+    names = [
+      // Classe ou struct com corpo (declaração adiantada, "class X;", não conta).
+      ...matches(content, /^\s*(?:class|struct)\s+(?:\w+\s+)?([A-Za-z_]\w*)\s*(?:final\s*)?[:{]/gm),
+      // Função definida no topo do arquivo: tipo, nome, parâmetros e a chave na mesma linha.
+      ...matches(
+        content,
+        /^(?:extern\s+"C"\s+)?(?:__declspec\(\w+\)\s+)?(?!(?:if|for|while|switch|return|else|do|case)\b)[A-Za-z_][\w:<>,\s*&]*?[\s*&]([A-Za-z_][\w:~]*)\s*\([^;{}]*\)\s*(?:const\s*)?(?:noexcept\s*)?(?:override\s*)?\{/gm,
+      ),
+    ];
+  } else if (ext === 'lua') {
+    names = matches(content, /^\s*(?:local\s+)?function\s+([\w.:]+)/gm);
   }
   return uniq(names).slice(0, MAX_SYMBOLS_PER_FILE);
 }

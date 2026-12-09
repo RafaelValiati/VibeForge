@@ -5,6 +5,7 @@ import {
   Check,
   Copy,
   FileText,
+  FolderGit2,
   Hammer,
   Info,
   Menu,
@@ -19,7 +20,7 @@ import {
 import { useEffect, useRef, useState, type KeyboardEvent } from 'react';
 import Markdown from 'react-markdown';
 import remarkGfm from 'remark-gfm';
-import type { Attachment, ChatMessage, RoutingMode } from '@vibeforge/shared';
+import type { Attachment, ChatMessage, Project, RoutingMode } from '@vibeforge/shared';
 import type { StreamingState } from '../App';
 import { api } from '../api';
 import { AttachmentImage } from './AttachmentImage';
@@ -47,6 +48,13 @@ interface Props {
   onOpenSidebar: () => void;
   panelOpen: boolean;
   onTogglePanel: () => void;
+  /** O projeto da sessão. Null: conversa solta. */
+  project: Project | null;
+  projects: Project[];
+  /** A conversa já existe (dá para mudar de projeto). */
+  canMove: boolean;
+  onOpenProject: (id: string) => void;
+  onMove: (projectId: string | null) => void;
 }
 
 const SUGGESTIONS = [
@@ -121,7 +129,7 @@ export function ChatView(props: Props) {
         <button
           onClick={props.onOpenSidebar}
           className="rounded-lg p-1.5 text-ink-300 hover:bg-ink-800 md:hidden"
-          aria-label="Abrir conversas"
+          aria-label="Abrir projetos e conversas"
         >
           <Menu size={20} />
         </button>
@@ -129,6 +137,13 @@ export function ChatView(props: Props) {
           <Logo size={24} />
           <Wordmark />
         </span>
+        <SessionPlace
+          project={props.project}
+          projects={props.projects}
+          canMove={props.canMove}
+          onOpenProject={props.onOpenProject}
+          onMove={props.onMove}
+        />
         <div className="ml-auto flex items-center gap-1">
           <TeamLive />
         {!empty && (
@@ -149,7 +164,7 @@ export function ChatView(props: Props) {
       <div className="flex-1 overflow-y-auto">
         <div className="mx-auto w-full max-w-3xl px-4 pt-2 pb-8 md:px-8">
           {empty ? (
-            <EmptyState hasProvider={hasProvider} onPick={submit} onOpenSettings={props.onOpenSettings} />
+            <EmptyState hasProvider={hasProvider} project={props.project} onPick={submit} onOpenSettings={props.onOpenSettings} />
           ) : (
             <ol className="space-y-8" aria-live="polite">
               {messages
@@ -323,15 +338,112 @@ export function ChatView(props: Props) {
   );
 }
 
+/** Onde a sessão mora: o projeto (que abre a tela dele) ou "conversa solta", com o jeito de mudar. */
+function SessionPlace({
+  project,
+  projects,
+  canMove,
+  onOpenProject,
+  onMove,
+}: {
+  project: Project | null;
+  projects: Project[];
+  canMove: boolean;
+  onOpenProject: (id: string) => void;
+  onMove: (projectId: string | null) => void;
+}) {
+  const [open, setOpen] = useState(false);
+  const others = projects.filter((p) => p.id !== project?.id);
+  useEffect(() => {
+    if (!open) return;
+    const close = (e: globalThis.KeyboardEvent) => e.key === 'Escape' && setOpen(false);
+    window.addEventListener('keydown', close);
+    return () => window.removeEventListener('keydown', close);
+  }, [open]);
+
+  return (
+    <div className="relative hidden min-w-0 items-center gap-1 md:flex">
+      {project ? (
+        <button
+          onClick={() => onOpenProject(project.id)}
+          title="Abrir a tela do projeto"
+          className="flex min-w-0 items-center gap-2 rounded-lg px-2.5 py-1.5 text-sm text-ink-300 transition hover:bg-ink-850 hover:text-ink-100"
+        >
+          <FolderGit2 size={15} className="shrink-0 text-forge-400" aria-hidden="true" />
+          <span className="truncate">{project.name}</span>
+        </button>
+      ) : (
+        <span className="px-2.5 py-1.5 text-sm text-ink-400">Conversa solta</span>
+      )}
+      {/* Num projeto sempre dá para mudar (no mínimo, tirar dele); solta, só se houver projeto para onde ir. */}
+      {canMove && (project !== null || others.length > 0) && (
+        <button
+          onClick={() => setOpen(!open)}
+          aria-expanded={open}
+          aria-haspopup="menu"
+          className="rounded-lg px-2 py-1.5 text-xs text-ink-400 transition hover:bg-ink-850 hover:text-ink-100"
+        >
+          {project ? 'Mudar' : 'Pôr num projeto'}
+        </button>
+      )}
+      {open && (
+        <>
+          <div className="fixed inset-0 z-10" onClick={() => setOpen(false)} aria-hidden="true" />
+          <ul role="menu" className="absolute top-full left-0 z-20 mt-1 w-64 rounded-xl border border-ink-700 bg-ink-900 p-1 shadow-2xl">
+            {others.map((p) => (
+              <li key={p.id} role="none">
+                <button
+                  role="menuitem"
+                  onClick={() => {
+                    setOpen(false);
+                    onMove(p.id);
+                  }}
+                  className="flex w-full items-center gap-2 rounded-lg px-3 py-2 text-left text-sm text-ink-300 hover:bg-ink-850 hover:text-ink-100"
+                >
+                  <FolderGit2 size={14} className="shrink-0 text-ink-400" aria-hidden="true" />
+                  <span className="truncate">{p.name}</span>
+                </button>
+              </li>
+            ))}
+            {project && (
+              <li role="none">
+                <button
+                  role="menuitem"
+                  onClick={() => {
+                    setOpen(false);
+                    onMove(null);
+                  }}
+                  className="w-full rounded-lg px-3 py-2 text-left text-sm text-ink-400 hover:bg-ink-850 hover:text-ink-100"
+                >
+                  Tirar do projeto (conversa solta)
+                </button>
+              </li>
+            )}
+          </ul>
+        </>
+      )}
+    </div>
+  );
+}
+
+const PROJECT_SUGGESTIONS = [
+  'Me mostra como este projeto está organizado',
+  'Onde estão os pontos frágeis do código?',
+  'Escreve testes para a parte principal',
+];
+
 function EmptyState({
   hasProvider,
+  project,
   onPick,
   onOpenSettings,
 }: {
   hasProvider: boolean;
+  project: Project | null;
   onPick: (text: string) => void;
   onOpenSettings: () => void;
 }) {
+  const suggestions = project ? PROJECT_SUGGESTIONS : SUGGESTIONS;
   return (
     <div className="flex min-h-[60vh] flex-col items-center justify-center text-center">
       <div className="forge-floor relative w-full max-w-md rounded-[28px] px-6 pt-2">
@@ -343,17 +455,19 @@ function EmptyState({
           aria-hidden="true"
         />
         <p className="font-display text-[15px] text-ink-100">
-          {hasProvider
-            ? 'Opa! Eu sou o Malho. Me conta a sua ideia do seu jeito: eu pergunto o que faltar e a gente forja junto.'
-            : 'Opa! Eu sou o Malho. Antes de acender a forja, conecte pelo menos uma IA.'}
+          {!hasProvider
+            ? 'Opa! Eu sou o Malho. Antes de acender a forja, conecte pelo menos uma IA.'
+            : project
+              ? `Opa! Nesta sessão a gente trabalha em ${project.name}. O Claude lê o código, e o que a equipe escrever vira uma entrega para você aplicar.`
+              : 'Opa! Eu sou o Malho. Me conta a sua ideia do seu jeito: eu pergunto o que faltar e a gente forja junto.'}
         </p>
       </div>
       <h1 className="font-display mt-8 text-[34px] leading-tight font-bold tracking-tight md:text-[42px]">
-        O que vamos forjar hoje?
+        {project ? `O que vamos forjar em ${project.name}?` : 'O que vamos forjar hoje?'}
       </h1>
       {hasProvider ? (
         <div className="mt-6 flex max-w-2xl flex-wrap justify-center gap-2">
-          {SUGGESTIONS.map((s) => (
+          {suggestions.map((s) => (
             <button
               key={s}
               onClick={() => onPick(s)}
