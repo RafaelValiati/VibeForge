@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 import {
   DIVIDE_MARKER,
   mergeTeamFiles,
+  repairPrompt,
   workerPrompt,
   divisionInstructions,
   parseDivision,
@@ -241,5 +242,36 @@ describe('modo projeto', () => {
     expect(text).toContain('MODO PROJETO');
     expect(text).toMatch(/CONFLITOS/);
     expect(text).toContain('c.ts (A, B)');
+  });
+});
+
+describe('verificação', () => {
+  const piece: DivisionPiece = { id: 'p1', title: 'A', prompt: 'a', weight: 'media', reads: [], writes: [] };
+  const check = { command: 'pnpm test', ok: false, output: 'FAIL src/a.test.ts: esperado 2, veio 3', repairs: 2 };
+
+  it('o conserto recebe o comando, a saída e os arquivos atuais', () => {
+    const text = repairPrompt(check, [
+      { path: 'src/a.ts', content: 'export const a = 3;' },
+      { path: 'src/velho.ts', content: null },
+    ]);
+    expect(text).toContain('pnpm test');
+    expect(text).toContain('esperado 2, veio 3');
+    expect(text).toContain('arquivo-atual=src/a.ts');
+    expect(text).toMatch(/src\/velho\.ts: foi apagado/);
+    expect(text).toMatch(/não apague testes/);
+  });
+
+  it('a revisão sabe que a verificação falhou e vê a saída', () => {
+    const text = reviewRequest('x', [{ piece, label: 'Groq', output: 'ok', error: null }], { conflicts: [], check });
+    expect(text).toMatch(/FALHOU mesmo depois de 2 conserto/);
+    expect(text).toContain('esperado 2, veio 3');
+  });
+
+  it('a revisão sabe que a verificação passou', () => {
+    const text = reviewRequest('x', [{ piece, label: 'Groq', output: 'ok', error: null }], {
+      conflicts: [],
+      check: { ...check, ok: true, repairs: 0 },
+    });
+    expect(text).toMatch(/`pnpm test` passou\. Não quebre/);
   });
 });

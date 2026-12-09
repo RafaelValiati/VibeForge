@@ -1048,3 +1048,170 @@ describe('modo projeto', () => {
     });
   });
 });
+
+describe('ponto de partida, apagar e verificação', () => {
+  let repo: string;
+  const fence = '```';
+  const git = (...args: string[]) =>
+    execFileSync('git', args, { cwd: repo, encoding: 'utf8', env: { ...process.env, GIT_CONFIG_GLOBAL: '/dev/null' } }).trim();
+
+  beforeEach(() => {
+    repo = join(dir, 'app-verif');
+    mkdirSync(join(repo, 'src'), { recursive: true });
+    git('init', '-q', '-b', 'main');
+    git('config', 'user.name', 'Rafael');
+    git('config', 'user.email', 'r@x');
+    writeFileSync(join(repo, 'src', 'app.ts'), 'export const versao = 1;\n');
+    writeFileSync(join(repo, 'LEGADO.md'), 'antigo\n');
+    git('add', '-A');
+    git('commit', '-q', '-m', 'inicio');
+  });
+
+  const plan = JSON.stringify({
+    pedacos: [
+      { titulo: 'Rota', instrucao: 'Crie a rota', peso: 'media', ler: ['src/app.ts'], escrever: ['src/rota.ts'] },
+      { titulo: 'Limpeza', instrucao: 'Apague o LEGADO.md', peso: 'leve', escrever: ['LEGADO.md'] },
+    ],
+  });
+  const block = (path: string, content: string) => `${fence}ts arquivo=${path}\n${content}\n${fence}`;
+  const erase = (path: string) => `${fence}apagar arquivo=${path}\n${fence}`;
+
+  /** Executor falso: devolve `team` no trabalho normal e `fix` quando recebe um pedido de conserto. */
+  const worker = (team: string, fix?: string, prompts: string[] = []) =>
+    new MockLanguageModelV4({
+      doStream: async (call) => {
+        const text = JSON.stringify(call.prompt);
+        prompts.push(text);
+        const answer = fix && text.includes('a verificação falhou') ? fix : team;
+        return (streamingModel([answer]) as unknown as { doStream: (c: unknown) => unknown }).doStream(call) as never;
+      },
+    });
+
+  async function setup(review = 'Revisado.') {
+    const calls: Array<{ last: string }> = [];
+    localAgent.stream = async function* (options) {
+      calls.push({ last: options.history.at(-1)?.content ?? '' });
+      yield calls.length === 1 ? `[[DIVIDIR]]${plan}` : review;
+    };
+    for (const [id, model] of [
+      ['groq', 'llama-3.1-8b-instant'],
+      ['gemini', 'gemini-3.8-flash'],
+    ] as const) {
+      await app.inject({ method: 'PUT', url: `/api/providers/${id}`, headers: auth, payload: { enabled: true, model, apiKey: 'chave' } });
+    }
+    await app.inject({ method: 'PUT', url: '/api/providers/claude-code', headers: auth, payload: { enabled: true, model: 'sonnet' } });
+    await app.inject({ method: 'PUT', url: '/api/project', headers: auth, payload: { path: repo } });
+    return calls;
+  }
+  const both = (rota: string) => `${block('src/rota.ts', rota)}\n${erase('LEGADO.md')}`;
+  const ask = async () => say((await newConversation()).id as string, 'crie a rota e limpe o legado', 'smart');
+  const finalText = (events: ChatStreamEvent[]) => (events.find((e) => e.type === 'done') as { message: { content: string } }).message.content;
+  const branchOf = (text: string) => /branch `(vibeforge\/[^`]+)`/.exec(text)![1]!;
+  const useCheck = (command: string) => app.inject({ method: 'PUT', url: '/api/project/check', headers: auth, payload: { command } });
+
+  it('as mudanças sem commit entram como ponto de partida, e a pasta continua igual', async () => {
+    await setup();
+    writeFileSync(join(repo, 'src', 'app.ts'), 'export const versao = 2; // sem commit\n');
+    const prompts: string[] = [];
+    models.groq = worker(both("export const rota = 'r';"), undefined, prompts);
+    models.gemini = worker(both("export const rota = 'r';"), undefined, prompts);
+
+    const events = await ask();
+    const text = finalText(events);
+    const branch = branchOf(text);
+
+    expect(events.some((e) => e.type === 'notice' && /1 mudança sua sem commit entra/.test(e.message))).toBe(true);
+    expect(prompts.some((p) => p.includes('versao = 2; // sem commit'))).toBe(true);
+    expect(git('show', `${branch}:src/app.ts`)).toBe('export const versao = 2; // sem commit');
+    expect(text).toMatch(/cópia da sua mudança sem commit\. Para trazer: faça o commit dela/);
+    // A pasta do usuário: a mudança continua lá, sem commit, e nada mais.
+    expect(git('status', '--porcelain')).toBe('M src/app.ts');
+    expect(git('rev-parse', '--abbrev-ref', 'HEAD')).toBe('main');
+  });
+
+  it('a equipe apaga arquivos, e a entrega mostra o que foi apagado', async () => {
+    await setup();
+    models.groq = worker(both("export const rota = 'r';"));
+    models.gemini = worker(both("export const rota = 'r';"));
+    const text = finalText(await ask());
+    const branch = branchOf(text);
+    expect(git('ls-tree', '-r', '--name-only', branch)).not.toContain('LEGADO.md');
+    expect(text).toContain('`LEGADO.md` (apagado)');
+    expect(existsSync(join(repo, 'LEGADO.md'))).toBe(true);
+  });
+
+  it('sem comando, a entrega avisa que a verificação está desligada', async () => {
+    await setup();
+    models.groq = worker(both('x'));
+    models.gemini = worker(both('x'));
+    expect(finalText(await ask())).toMatch(/verificação está desligada/);
+  });
+
+  it('verificação que passa vai para a revisão e para a entrega', async () => {
+    const calls = await setup();
+    await useCheck('test -f src/rota.ts && test ! -f LEGADO.md');
+    models.groq = worker(both('x'));
+    models.gemini = worker(both('x'));
+    const events = await ask();
+    expect(events.some((e) => e.type === 'notice' && e.message === 'A verificação passou.')).toBe(true);
+    expect(calls[1]!.last).toMatch(/passou\. Não quebre/);
+    expect(finalText(events)).toMatch(/\*\*Verificação passou\*\*/);
+  });
+
+  it('verificação que falha: a equipe grátis conserta antes da revisão do Claude', async () => {
+    const calls = await setup();
+    await useCheck('grep -q consertado src/rota.ts');
+    const prompts: string[] = [];
+    const fixed = block('src/rota.ts', "export const rota = 'consertado';");
+    models.groq = worker(both('quebrado'), fixed, prompts);
+    models.gemini = worker(both('quebrado'), fixed, prompts);
+
+    const events = await ask();
+
+    expect(events.some((e) => e.type === 'notice' && /está consertando \(1 de 2\)/.test(e.message))).toBe(true);
+    // O conserto recebeu o comando e o arquivo como estava.
+    expect(prompts.some((p) => p.includes('grep -q consertado src/rota.ts') && p.includes('quebrado'))).toBe(true);
+    // O Claude só revisou depois de a verificação passar.
+    expect(calls[1]!.last).toMatch(/passou depois de 1 conserto/);
+    const text = finalText(events);
+    expect(text).toMatch(/Verificação passou\*\* \(`grep -q consertado src\/rota\.ts`\), depois de 1 conserto/);
+    expect(git('show', `${branchOf(text)}:src/rota.ts`)).toBe("export const rota = 'consertado';");
+  });
+
+  it('se ninguém conserta, a revisão vê a falha e a entrega avisa', async () => {
+    const calls = await setup();
+    await useCheck('grep -q consertado src/rota.ts');
+    models.groq = worker(both('quebrado'), block('src/rota.ts', 'ainda quebrado'));
+    models.gemini = worker(both('quebrado'), block('src/rota.ts', 'ainda quebrado'));
+    const events = await ask();
+    expect(calls[1]!.last).toMatch(/FALHOU mesmo depois de 2 conserto/);
+    expect(finalText(events)).toMatch(/\*\*A verificação falhou\*\*/);
+  });
+
+  it('a correção da revisão é conferida de novo antes da entrega', async () => {
+    await setup(`Consertei.\n\n${block('src/rota.ts', "export const rota = 'consertado';")}`);
+    await useCheck('grep -q consertado src/rota.ts');
+    models.groq = worker(both('quebrado'), block('src/rota.ts', 'ainda quebrado'));
+    models.gemini = worker(both('quebrado'), block('src/rota.ts', 'ainda quebrado'));
+    const events = await ask();
+    expect(events.some((e) => e.type === 'notice' && /Conferindo as correções da revisão/.test(e.message))).toBe(true);
+    expect(finalText(events)).toMatch(/\*\*Verificação passou\*\*/);
+  });
+
+  it('a verificação só liga com projeto escolhido, e trocar de pasta desliga', async () => {
+    expect((await useCheck('pnpm test')).statusCode).toBe(409);
+    await app.inject({ method: 'PUT', url: '/api/project', headers: auth, payload: { path: repo } });
+    const on = await useCheck('pnpm test');
+    expect(on.json().project.checkCommand).toBe('pnpm test');
+    // A mesma pasta de novo mantém o comando.
+    const same = await app.inject({ method: 'PUT', url: '/api/project', headers: auth, payload: { path: repo } });
+    expect(same.json().project.checkCommand).toBe('pnpm test');
+    const outro = join(dir, 'outro');
+    mkdirSync(outro);
+    execFileSync('git', ['init', '-q'], { cwd: outro });
+    writeFileSync(join(outro, 'a'), 'a');
+    execFileSync('git', ['-c', 'user.name=x', '-c', 'user.email=x@x', 'commit', '-q', '--allow-empty', '-m', 'i'], { cwd: outro });
+    const other = await app.inject({ method: 'PUT', url: '/api/project', headers: auth, payload: { path: outro } });
+    expect(other.json().project.checkCommand).toBeNull();
+  });
+});

@@ -296,12 +296,13 @@ function ProjectSection({ settings, onSaved }: { settings: SettingsSnapshot; onS
             <code className="font-mono text-xs text-steel-300">{project.branch}</code>
           </p>
           <p className="mt-1 text-xs text-ink-400">
-            A equipe parte do último commit (<code className="font-mono">{project.head?.slice(0, 7)}</code>).
-            {project.uncommitted > 0 &&
-              ` Você tem ${project.uncommitted} ${project.uncommitted === 1 ? 'mudança' : 'mudanças'} sem commit: elas ficam de fora até você commitar.`}
+            {project.uncommitted > 0
+              ? `A equipe parte de como a pasta está agora: o último commit mais as suas ${project.uncommitted} ${project.uncommitted === 1 ? 'mudança' : 'mudanças'} sem commit. Arquivos novos que parecem segredo, como .env, ficam de fora.`
+              : 'A equipe parte do último commit.'}
           </p>
         </div>
       )}
+
       {project?.error && (
         <p role="alert" className="mt-3 text-sm text-red-300">
           {project.error}
@@ -341,7 +342,7 @@ function ProjectSection({ settings, onSaved }: { settings: SettingsSnapshot; onS
               onClick={() => void save('')}
               className="rounded-xl border border-ink-700 px-4 py-2.5 text-sm text-ink-300 transition hover:border-ink-600 hover:text-ink-100 disabled:opacity-50"
             >
-              Desligar
+              Desligar projeto
             </button>
           )}
         </div>
@@ -351,7 +352,102 @@ function ProjectSection({ settings, onSaved }: { settings: SettingsSnapshot; onS
           {error}
         </p>
       )}
+
+      {project && !project.error && <CheckSetting key={project.path} project={project} onSaved={onSaved} />}
     </section>
+  );
+}
+
+/**
+ * O comando que confere o trabalho da equipe antes da revisão. Desligado até o
+ * usuário ligar: ele executa no computador o código que as IAs escreveram.
+ */
+function CheckSetting({
+  project,
+  onSaved,
+}: {
+  project: NonNullable<SettingsSnapshot['project']>;
+  onSaved: (s: SettingsSnapshot) => void;
+}) {
+  const [command, setCommand] = useState(project.checkCommand ?? project.suggestedCheck ?? '');
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const on = Boolean(project.checkCommand);
+
+  const save = async (value: string) => {
+    setBusy(true);
+    setError(null);
+    try {
+      onSaved(await api.saveCheck(value));
+    } catch (e) {
+      setError((e as Error).message);
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  return (
+    <div className="mt-4 rounded-xl border border-ink-800 p-3.5">
+      <p className="flex items-center gap-2 text-sm font-medium text-ink-100">
+        Verificação antes da revisão
+        <span
+          className={`rounded-full px-2 py-0.5 text-xs ${on ? 'bg-emerald-400/10 text-emerald-300' : 'bg-ink-800 text-ink-400'}`}
+        >
+          {on ? 'ligada' : 'desligada'}
+        </span>
+      </p>
+      <p className="mt-1 text-sm text-ink-400">
+        Depois que a equipe escreve, este comando roda na cópia do projeto. Se falhar, um modelo grátis tenta consertar
+        até duas vezes, e o Claude só revisa depois. Ele executa no seu computador o código que as IAs escreveram, como
+        os seus testes fariam: ligue só em projetos em que você confia.
+      </p>
+      <form
+        className="mt-3 flex flex-col gap-2 sm:flex-row"
+        onSubmit={(e) => {
+          e.preventDefault();
+          void save(command.trim());
+        }}
+      >
+        <label htmlFor="check-command" className="sr-only">
+          Comando de verificação
+        </label>
+        <input
+          id="check-command"
+          value={command}
+          onChange={(e) => setCommand(e.target.value)}
+          placeholder="pnpm test"
+          spellCheck={false}
+          className="min-w-0 flex-1 rounded-xl border border-ink-700 bg-ink-950 px-3 py-2.5 font-mono text-sm placeholder:text-ink-600 focus:border-forge-500/60 focus:outline-none"
+        />
+        <div className="flex gap-2">
+          <button
+            type="submit"
+            disabled={busy || !command.trim() || command.trim() === project.checkCommand}
+            className="rounded-xl border border-forge-500/50 px-4 py-2.5 text-sm text-forge-300 transition hover:bg-forge-500/10 disabled:opacity-50"
+          >
+            {on ? 'Salvar comando' : 'Ligar verificação'}
+          </button>
+          {on && (
+            <button
+              type="button"
+              disabled={busy}
+              onClick={() => void save('')}
+              className="rounded-xl border border-ink-700 px-4 py-2.5 text-sm text-ink-300 transition hover:border-ink-600 hover:text-ink-100 disabled:opacity-50"
+            >
+              Desligar verificação
+            </button>
+          )}
+        </div>
+      </form>
+      {!on && project.suggestedCheck && command === project.suggestedCheck && (
+        <p className="mt-2 text-xs text-ink-400">Sugestão a partir do seu projeto. Confira antes de ligar.</p>
+      )}
+      {error && (
+        <p role="alert" className="mt-2 text-sm text-red-300">
+          {error}
+        </p>
+      )}
+    </div>
   );
 }
 

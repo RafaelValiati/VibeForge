@@ -1,5 +1,13 @@
 # Registro de mudanças
 
+## 0.11.0 — A equipe confere o próprio trabalho
+
+- **Verificação antes da revisão.** Ligue um comando seu (o VibeForge sugere um, como `pnpm run typecheck && pnpm test`) e ele roda na cópia do projeto depois que a equipe escreve. Se falhar, uma IA grátis da equipe conserta até duas vezes, e o Claude só gasta cota revisando depois. Se a revisão mexer nos arquivos, a verificação roda de novo, para a entrega dizer a verdade.
+- **As mudanças sem commit entram como ponto de partida.** Uma foto num índice temporário: a sua pasta, o seu índice e as suas branches ficam como estavam. Arquivos novos que parecem segredo, ou grandes demais, ficam de fora.
+- **A equipe pode apagar arquivos**, com as mesmas conferências de caminho. A entrega mostra o que foi apagado.
+- A verificação usa as dependências já instaladas no projeto (node_modules, .venv), sem instalar nada de novo, e é encerrada junto com os processos filhos se passar de 5 minutos.
+- 271 testes automatizados.
+
 ## 0.10.0 — A equipe escreve no seu projeto
 
 - **Projeto:** escolha a pasta de um repositório git em Configurações. Sem pasta, tudo continua como antes.

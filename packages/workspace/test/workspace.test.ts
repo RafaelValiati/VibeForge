@@ -3,7 +3,17 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, 
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
-import { deliverToBranch, inspectProject, listProjectFiles, readAtBase, safeWrite } from '../src/index.js';
+import {
+  Workbench,
+  deliverToBranch,
+  inspectProject,
+  listProjectFiles,
+  readAtBase,
+  safeDelete,
+  safeWrite,
+  snapshotWorkingTree,
+  suggestCheckCommand,
+} from '../src/index.js';
 
 let dir: string;
 let repo: string;
@@ -149,5 +159,177 @@ describe('deliverToBranch', () => {
     const a = await deliver([{ path: 'a.ts', content: 'a\n' }]);
     const b = await deliver([{ path: 'b.ts', content: 'b\n' }]);
     expect(a!.branch).not.toBe(b!.branch);
+  });
+});
+
+describe('snapshotWorkingTree', () => {
+  it('fotografa as mudanças sem commit sem mexer em nada do usuário', async () => {
+    const head = sh(repo, 'rev-parse', 'HEAD');
+    writeFileSync(join(repo, 'src', 'app.ts'), 'export const app = 99;\n'); // alterado, sem add
+    writeFileSync(join(repo, 'novo.ts'), 'export const novo = 1;\n'); // arquivo novo
+    sh(repo, 'add', 'novo.ts'); // um no índice, para conferir que o índice real fica igual
+    writeFileSync(join(repo, 'rascunho.md'), 'ideias\n'); // novo, fora do índice
+    const status = sh(repo, 'status', '--porcelain');
+    const index = sh(repo, 'diff', '--cached', '--name-only');
+
+    const snap = await snapshotWorkingTree(repo, head, join(dir, 'scratch'));
+
+    expect(snap).not.toBeNull();
+    expect(snap!.included).toBe(3);
+    expect(sh(repo, 'show', `${snap!.sha}:src/app.ts`)).toBe('export const app = 99;');
+    expect(sh(repo, 'show', `${snap!.sha}:rascunho.md`)).toBe('ideias');
+    expect(sh(repo, 'rev-parse', `${snap!.sha}^`)).toBe(head);
+
+    // Nada do usuário mudou: HEAD, branch, pasta, índice, lista de stash.
+    expect(sh(repo, 'rev-parse', 'HEAD')).toBe(head);
+    expect(sh(repo, 'status', '--porcelain')).toBe(status);
+    expect(sh(repo, 'diff', '--cached', '--name-only')).toBe(index);
+    expect(sh(repo, 'stash', 'list')).toBe('');
+    expect(sh(repo, 'branch', '--list')).toBe('* main');
+  });
+
+  it('deixa de fora arquivos novos que parecem segredo', async () => {
+    const head = sh(repo, 'rev-parse', 'HEAD');
+    writeFileSync(join(repo, '.env'), 'SENHA=123\n');
+    writeFileSync(join(repo, '.env.example'), 'SENHA=\n');
+    writeFileSync(join(repo, 'chave.pem'), 'x');
+    writeFileSync(join(repo, 'ok.ts'), 'x\n');
+    const snap = await snapshotWorkingTree(repo, head, join(dir, 'scratch'));
+    const files = sh(repo, 'ls-tree', '-r', '--name-only', snap!.sha).split('\n');
+    expect(files).toContain('ok.ts');
+    expect(files).toContain('.env.example');
+    expect(files).not.toContain('.env');
+    expect(files).not.toContain('chave.pem');
+    expect(snap!.skipped).toEqual(expect.arrayContaining(['.env (parece segredo)', 'chave.pem (parece segredo)']));
+  });
+
+  it('sem mudanças, não cria nada', async () => {
+    expect(await snapshotWorkingTree(repo, sh(repo, 'rev-parse', 'HEAD'), join(dir, 'scratch'))).toBeNull();
+  });
+
+  it('respeita o .gitignore', async () => {
+    writeFileSync(join(repo, '.gitignore'), 'dist/\n');
+    sh(repo, 'add', '.gitignore');
+    sh(repo, 'commit', '-q', '-m', 'ignore');
+    mkdirSync(join(repo, 'dist'));
+    writeFileSync(join(repo, 'dist', 'bundle.js'), 'x');
+    writeFileSync(join(repo, 'a.ts'), 'a\n');
+    const snap = await snapshotWorkingTree(repo, sh(repo, 'rev-parse', 'HEAD'), join(dir, 'scratch'));
+    expect(sh(repo, 'ls-tree', '-r', '--name-only', snap!.sha)).not.toContain('dist/bundle.js');
+  });
+});
+
+describe('safeDelete', () => {
+  it('apaga um arquivo do projeto', async () => {
+    await safeDelete(repo, 'README.md');
+    expect(existsSync(join(repo, 'README.md'))).toBe(false);
+  });
+
+  it('não apaga pasta, nem fora do projeto, nem o que não existe', async () => {
+    await expect(safeDelete(repo, 'src')).rejects.toThrow(/pasta/);
+    await expect(safeDelete(repo, '../fora')).rejects.toThrow(/recusado/);
+    await expect(safeDelete(repo, 'nao-existe.ts')).rejects.toThrow(/não existe/);
+  });
+
+  it('um link é apagado como link: o arquivo de fora fica intacto', async () => {
+    writeFileSync(join(outside, 'alvo.txt'), 'importante');
+    symlinkSync(join(outside, 'alvo.txt'), join(repo, 'link.txt'));
+    await safeDelete(repo, 'link.txt');
+    expect(readFileSync(join(outside, 'alvo.txt'), 'utf8')).toBe('importante');
+  });
+});
+
+describe('Workbench', () => {
+  const open = async (base = sh(repo, 'rev-parse', 'HEAD')) =>
+    Workbench.open({ root: repo, base, branchHint: 'teste', worktreesDir: join(dir, 'worktrees') });
+
+  it('grava, apaga, verifica e entrega sem tocar no projeto', async () => {
+    const bench = await open();
+    try {
+      const applied = await bench.apply([
+        { path: 'src/novo.ts', content: 'export const n = 1;\n' },
+        { path: 'README.md', content: '', delete: true },
+      ]);
+      expect(applied).toMatchObject({ written: ['src/novo.ts'], deleted: ['README.md'], refused: [] });
+      expect((await bench.changed()).sort()).toEqual(['README.md', 'src/novo.ts']);
+      const check = await bench.check('test -f src/novo.ts && test ! -f README.md');
+      expect(check.ok).toBe(true);
+      const delivery = await bench.commit('VibeForge: teste');
+      expect(sh(repo, 'ls-tree', '-r', '--name-only', delivery!.branch)).not.toContain('README.md');
+    } finally {
+      await bench.close();
+    }
+    expect(existsSync(join(repo, 'README.md'))).toBe(true);
+    expect(sh(repo, 'worktree', 'list').split('\n')).toHaveLength(1);
+  });
+
+  it('a verificação que falha devolve o fim da saída', async () => {
+    const bench = await open();
+    try {
+      const check = await bench.check('echo "começo"; echo "erro: tipo errado em src/x.ts" >&2; exit 2');
+      expect(check.ok).toBe(false);
+      expect(check.output).toContain('erro: tipo errado em src/x.ts');
+    } finally {
+      await bench.close();
+    }
+  });
+
+  it('verificação que trava é encerrada no tempo limite', async () => {
+    const bench = await open();
+    try {
+      const check = await bench.check('sleep 30', 300);
+      expect(check).toMatchObject({ ok: false, timedOut: true });
+      expect(check.durationMs).toBeLessThan(5_000);
+    } finally {
+      await bench.close();
+    }
+  });
+
+  it('empresta as dependências do projeto e devolve tudo como estava', async () => {
+    mkdirSync(join(repo, 'node_modules', 'lib'), { recursive: true });
+    writeFileSync(join(repo, 'node_modules', 'lib', 'index.js'), 'module.exports = 42;\n');
+    const bench = await open();
+    try {
+      const check = await bench.check(`node -e "process.exit(require('lib') === 42 ? 0 : 1)"`);
+      expect(check.ok).toBe(true);
+      // O link sai depois da verificação: não entra no commit nem fica na cópia.
+      expect(existsSync(join(bench.dir, 'node_modules'))).toBe(false);
+    } finally {
+      await bench.close();
+    }
+    expect(readFileSync(join(repo, 'node_modules', 'lib', 'index.js'), 'utf8')).toBe('module.exports = 42;\n');
+  });
+
+  it('nasce da foto das mudanças sem commit', async () => {
+    writeFileSync(join(repo, 'src', 'app.ts'), 'export const app = 7;\n');
+    const snap = await snapshotWorkingTree(repo, sh(repo, 'rev-parse', 'HEAD'), join(dir, 'scratch'));
+    const bench = await open(snap!.sha);
+    try {
+      expect(readFileSync(join(bench.dir, 'src', 'app.ts'), 'utf8')).toBe('export const app = 7;\n');
+      await bench.apply([{ path: 'src/b.ts', content: 'b\n' }]);
+      const delivery = await bench.commit('VibeForge: b');
+      // Na branch: primeiro a foto, depois o trabalho da equipe.
+      expect(sh(repo, 'log', '--format=%s', '-2', delivery!.branch).split('\n')[1]).toMatch(/Cópia das mudanças sem commit/);
+    } finally {
+      await bench.close();
+    }
+  });
+});
+
+describe('suggestCheckCommand', () => {
+  it('monta o comando a partir dos scripts e do gerenciador de pacotes', async () => {
+    writeFileSync(join(repo, 'package.json'), JSON.stringify({ scripts: { test: 'vitest run', typecheck: 'tsc', build: 'vite' } }));
+    writeFileSync(join(repo, 'pnpm-lock.yaml'), '');
+    expect(await suggestCheckCommand(repo)).toBe('pnpm run typecheck && pnpm test');
+  });
+
+  it('ignora o script de teste vazio que o npm cria', async () => {
+    writeFileSync(join(repo, 'package.json'), JSON.stringify({ scripts: { test: 'echo "Error: no test specified" && exit 1' } }));
+    expect(await suggestCheckCommand(repo)).toBeNull();
+  });
+
+  it('reconhece outras linguagens', async () => {
+    writeFileSync(join(repo, 'Cargo.toml'), '[package]');
+    expect(await suggestCheckCommand(repo)).toBe('cargo test');
   });
 });

@@ -237,12 +237,24 @@ export class Store {
   // ---------- Projeto ----------
 
   async getProjectPath(actor: Actor): Promise<string | null> {
+    return (await this.getProject(actor))?.path ?? null;
+  }
+
+  async getProject(actor: Actor): Promise<{ path: string; checkCommand: string | null } | null> {
     const rows = await this.db
-      .select({ path: schema.projectSettings.path })
+      .select({ path: schema.projectSettings.path, checkCommand: schema.projectSettings.checkCommand })
       .from(schema.projectSettings)
       .where(owned(schema.projectSettings, actor))
       .limit(1);
-    return rows[0]?.path ?? null;
+    return rows[0] ?? null;
+  }
+
+  /** Liga (com um comando) ou desliga (null) a verificação do projeto ativo. */
+  async saveCheckCommand(actor: Actor, command: string | null): Promise<void> {
+    await this.db
+      .update(schema.projectSettings)
+      .set({ checkCommand: command, updatedAt: Date.now() })
+      .where(owned(schema.projectSettings, actor));
   }
 
   async saveProjectPath(actor: Actor, path: string | null): Promise<void> {
@@ -251,12 +263,14 @@ export class Store {
       return;
     }
     const now = Date.now();
+    // Outra pasta desliga a verificação: o comando era do projeto anterior.
+    const same = (await this.getProject(actor))?.path === path;
     await this.db
       .insert(schema.projectSettings)
       .values({ workspaceId: actor.workspaceId, userId: actor.userId, path, updatedAt: now })
       .onConflictDoUpdate({
         target: [schema.projectSettings.workspaceId, schema.projectSettings.userId],
-        set: { path, updatedAt: now },
+        set: same ? { updatedAt: now } : { path, checkCommand: null, updatedAt: now },
       });
   }
 

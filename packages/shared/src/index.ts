@@ -247,7 +247,16 @@ export interface ProjectStatus {
   uncommitted: number;
   /** Por que não dá para usar a pasta agora, em linguagem simples. */
   error: string | null;
+  /** Comando que confere o trabalho da equipe antes da revisão. Null: desligada. */
+  checkCommand: string | null;
+  /** O que o VibeForge sugere, olhando o projeto. Só uma sugestão: quem liga é o usuário. */
+  suggestedCheck: string | null;
 }
+
+export const projectCheckSchema = z.object({
+  /** Vazio desliga a verificação. */
+  command: z.string().trim().max(500),
+});
 
 export const projectSchema = z.object({
   /** Vazio desliga o projeto. */

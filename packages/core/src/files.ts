@@ -14,6 +14,8 @@
 export interface FileEdit {
   path: string;
   content: string;
+  /** Verdadeiro: apagar o arquivo (o conteúdo é ignorado). */
+  delete?: boolean;
 }
 
 export const MAX_FILES_PER_PIECE = 40;
@@ -44,6 +46,7 @@ export function normalizeProjectPath(raw: string): string | null {
 
 const OPEN = /^(`{3,}|~{3,})([^\n]*)$/;
 const PATH_ATTR = /(?:^|\s)(?:arquivo|file|path|caminho)=("[^"]+"|'[^']+'|\S+)/i;
+const DELETE_WORD = /(?:^|\s)(?:apagar|delete|remover)(?:\s|$)/i;
 
 export interface ParsedFiles {
   files: FileEdit[];
@@ -54,7 +57,7 @@ export interface ParsedFiles {
 /** Acha os arquivos num texto. Blocos de código sem caminho são só texto e ficam de fora. */
 export function parseFileBlocks(text: string): ParsedFiles {
   const lines = text.replace(/\r\n/g, '\n').split('\n');
-  const byPath = new Map<string, string>();
+  const byPath = new Map<string, FileEdit>();
   const rejected: string[] = [];
 
   for (let i = 0; i < lines.length; i += 1) {
@@ -75,13 +78,14 @@ export function parseFileBlocks(text: string): ParsedFiles {
       const path = normalizeProjectPath(raw);
       const content = lines.slice(i + 1, end).join('\n');
       if (!path) rejected.push(raw);
+      else if (DELETE_WORD.test(info)) byPath.set(path, { path, content: '', delete: true });
       else if (content.length > MAX_FILE_CHARS) rejected.push(`${raw} (grande demais)`);
-      else byPath.set(path, content.endsWith('\n') || content === '' ? content : `${content}\n`);
+      else byPath.set(path, { path, content: content.endsWith('\n') || content === '' ? content : `${content}\n` });
     }
     i = end; // pula o bloco inteiro, com ou sem caminho
   }
 
-  const files = [...byPath.entries()].map(([path, content]) => ({ path, content }));
+  const files = [...byPath.values()];
   if (files.length > MAX_FILES_PER_PIECE) {
     rejected.push(...files.slice(MAX_FILES_PER_PIECE).map((f) => `${f.path} (arquivos demais)`));
     return { files: files.slice(0, MAX_FILES_PER_PIECE), rejected };
@@ -100,4 +104,5 @@ Regras:
 - Sempre o arquivo inteiro, nunca um trecho ou "o resto continua igual".
 - Caminho relativo, com barras normais, sem "..".
 - Se o conteúdo tiver três crases, abra e feche o bloco com quatro (\`\`\`\`).
+- Para apagar um arquivo, um bloco vazio com a palavra apagar: \`\`\`apagar arquivo=src/velho.ts\` e, na linha de baixo, \`\`\`. Só apague o que a instrução pedir.
 - Fora dos blocos, no máximo duas frases sobre o que você fez.`;
