@@ -19,6 +19,9 @@ export interface ServerConfig {
   uploadsDir: string;
   /** Projetos que o próprio forge cria (do zero, cópia arrastada, GitHub): à vista, na pasta pessoal. */
   projectsDir: string;
+  /** Rastro de cada pedido, para quem desenvolve o VibeForge ver o fluxo. VIBEFORGE_RASTRO=0 desliga. */
+  tracesDir: string;
+  tracing: boolean;
 }
 
 export function loadConfig(env: NodeJS.ProcessEnv = process.env): ServerConfig {
@@ -37,6 +40,8 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): ServerConfig {
     worktreesDir: join(home, 'worktrees'),
     uploadsDir: join(home, 'anexos'),
     projectsDir: resolve(env.VIBEFORGE_PROJECTS?.trim() || join(homedir(), 'VibeForge')),
+    tracesDir: join(home, 'rastros'),
+    tracing: env.VIBEFORGE_RASTRO?.trim() !== '0',
     webDist: resolve(here, '..', '..', 'web', 'dist'),
   };
 }

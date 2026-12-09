@@ -21,6 +21,8 @@ const app = await buildApp({
   worktreesDir: config.worktreesDir,
   uploadsDir: config.uploadsDir,
   projectsDir: config.projectsDir,
+  tracesDir: config.tracesDir,
+  tracing: config.tracing,
   logger: true,
 });
 

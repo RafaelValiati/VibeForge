@@ -117,6 +117,15 @@ A pasta dos projetos criados pelo forge muda com a variável `VIBEFORGE_PROJECTS
 - **Descartar:** apaga a branch de uma entrega que você não quer.
 - Entrega com arquivo recusado aparece como **incompleta**. Branches `vibeforge/...` de antes do histórico aparecem como "branch antiga", e uma entrega mesclada ou apagada pelo terminal muda de estado sozinha.
 
+**Rastros** (modo de desenvolvimento, na barra lateral ou na tela do projeto): cada pedido fica gravado passo a passo em `~/.vibeforge/rastros` (os últimos 40), só no seu computador. Para cada um:
+
+- **Diagnóstico** calculado sem IA: pedaços que falharam e por quê, recusas das checagens, verificação, voltas da revisão, arquivos que o Claude teve de reescrever, e quanto do texto foi para o Claude. Cada problema vem com o que mudar.
+- **Números:** chamadas e texto enviado ao Claude e aos executores, arquivos que o Claude abriu, tempo.
+- **Linha do tempo:** cada chamada a uma IA com o que entrou e o que saiu, cada recusa, cada junção de arquivos e cada verificação com a saída.
+- **Baixar rastro** (o arquivo completo) e **Copiar resumo** (o essencial, para colar numa conversa).
+
+`VIBEFORGE_RASTRO=0` desliga a gravação.
+
 Proteções: nenhum caminho fora do projeto, nada dentro de `.git`, nenhum link simbólico seguido ao gravar, e os hooks do repositório não rodam nos commits do VibeForge (nem no merge de aplicar).
 
 ## Memória do projeto

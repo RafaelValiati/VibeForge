@@ -520,3 +520,66 @@ export interface TeamLive {
   smart: { provider: ProviderId; label: string; model: string } | null;
   active: LiveCall[];
 }
+
+// ---------- Rastro (modo de desenvolvimento) ----------
+
+export type TraceKind = 'inicio' | 'evento' | 'ia' | 'pedaco' | 'checagem' | 'juntar' | 'verificacao' | 'fim';
+
+/** Um passo do rastro: `at` em ms desde o começo do pedido; o resto depende do tipo. */
+export interface TraceEvent {
+  at: number;
+  kind: TraceKind;
+  [field: string]: unknown;
+}
+
+export interface TraceMeta {
+  /** resposta: um pedido no chat; conserto: o botão Consertar de uma entrega. */
+  kind: 'resposta' | 'conserto';
+  question: string;
+  projectId: string | null;
+  projectName: string | null;
+  conversationId: string | null;
+}
+
+export interface TraceProblem {
+  level: 'grave' | 'atencao';
+  text: string;
+  /** O que mudar no VibeForge (ou no pedido) para isso não se repetir. */
+  tip: string;
+}
+
+/** O que deu certo e errado num pedido, calculado do rastro, sem IA. */
+export interface TraceDiagnosis {
+  totals: {
+    ms: number;
+    smartCalls: number;
+    /** Texto mandado ao Claude (instrução + pedido): é o que gasta a cota dele. */
+    smartInputChars: number;
+    workerCalls: number;
+    workerInputChars: number;
+    outputChars: number;
+    /** Arquivos que o Claude abriu por conta própria (Read, Glob, Grep). */
+    smartReads: number;
+  };
+  pieces: Array<{ title: string; attempts: number; executors: string[]; outcome: 'feito' | 'falhou'; errors: string[] }>;
+  checks: Array<{ command: string; ok: boolean; ms: number; stage: string }>;
+  refused: string[];
+  redoRounds: number;
+  /** Arquivos que o Claude teve de escrever na revisão: trabalho que a equipe deveria ter entregado. */
+  reviewFixes: number;
+  problems: TraceProblem[];
+}
+
+export interface TraceSummary {
+  id: string;
+  startedAt: number;
+  endedAt: number;
+  status: 'andamento' | 'ok' | 'incompleta' | 'falhou' | 'parado';
+  meta: TraceMeta;
+  diagnosis: TraceDiagnosis;
+}
+
+export interface TraceFile extends TraceSummary {
+  version: 1;
+  events: TraceEvent[];
+}

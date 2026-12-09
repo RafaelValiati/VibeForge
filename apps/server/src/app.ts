@@ -169,6 +169,7 @@ import {
 } from '@vibeforge/workspace';
 import { MAX_IMAGE_BYTES, MAX_PER_MESSAGE, MAX_TEXT_BYTES, MAX_TEXT_IN_PROMPT, UploadStore, safeName, sniff } from './uploads.js';
 import { CONTENT_SECURITY_POLICY, allowedHosts, tokensMatch } from './security.js';
+import { Trace, TraceStore, clip, currentTrace, enterTrace } from './trace.js';
 
 export const SYSTEM_PROMPT = `Você é o VibeForge, um parceiro de projeto para pessoas que constroem software conversando com IA.
 Fale em português do Brasil, de forma simples e direta. Explique decisões técnicas sem jargão desnecessário.
@@ -211,6 +212,10 @@ export interface AppOptions {
   projectsDir?: string;
   /** Abre a pasta no gerenciador de arquivos. Trocável nos testes. */
   openFolder?: (path: string) => void;
+  /** Onde ficam os rastros de cada pedido (modo de desenvolvimento). Padrão: ~/.vibeforge/rastros. */
+  tracesDir?: string;
+  /** Falso: não grava rastro nenhum. */
+  tracing?: boolean;
   /** GPT pela assinatura, pelo Codex instalado no computador. Trocável nos testes. */
   codexAgent?: LocalAgentAdapter;
   /** Consulta a lista de modelos no provedor. Trocável nos testes. */
@@ -606,6 +611,29 @@ export async function buildApp(options: AppOptions): Promise<FastifyInstance> {
     }
   }
 
+  // ---------- Rastros (modo de desenvolvimento) ----------
+
+  const traces = new TraceStore(options.tracesDir ?? join(homedir(), '.vibeforge', 'rastros'));
+  const tracing = options.tracing ?? true;
+
+  /** Grava o rastro sem deixar uma falha de disco derrubar a resposta. */
+  async function saveTrace(trace: Trace | null) {
+    if (!trace) return;
+    try {
+      await traces.save(trace);
+    } catch {
+      app.log.warn('não foi possível gravar o rastro');
+    }
+  }
+
+  app.get<{ Querystring: { projectId?: string } }>('/api/traces', async (request) => traces.list(request.query.projectId || undefined));
+
+  app.get<{ Params: { id: string } }>('/api/traces/:id', async (request, reply) => {
+    const file = await traces.get(request.params.id);
+    if (!file) return reply.code(404).send({ error: 'Rastro não encontrado.' });
+    return file;
+  });
+
   app.get('/api/projects', async () => store.listProjects(LOCAL_ACTOR));
 
   /** Pasta do PC, GitHub ou do zero. A cópia arrastada chega em partes, pelas rotas de importação. */
@@ -888,23 +916,28 @@ export async function buildApp(options: AppOptions): Promise<FastifyInstance> {
     const base = op.base ?? (await mergeBase(info.root, tip));
     if (!base) return reply.code(409).send({ error: 'Não achei de onde essa entrega partiu.' });
 
+    const trace = tracing
+      ? new Trace({ kind: 'conserto', question: `Consertar: ${op.title}${body.data.note ? ` (${body.data.note})` : ''}`, projectId: project.id, projectName: project.name, conversationId: op.conversationId })
+      : null;
+    if (trace) enterTrace(trace);
     const bench = await Workbench.resume({ root: info.root, branch: op.branch, base, worktreesDir: worktreesDir() });
     try {
       const command = await checkCommandFor(project.id, info.root);
-      const before = command ? await bench.check(command) : null;
+      const before = command ? await runCheck(bench, command, 'conserto-antes') : null;
       const check: CheckSummary | null = before ? { command: command!, ok: before.ok, output: before.output, repairs: 0 } : null;
       const text = await askWorker(
         fixer.provider,
         fixer.model,
         fixPrompt({ title: op.title, diff: await bench.diff(), check, note: body.data.note ?? null }),
         new AbortController().signal,
-        { projectDir: info.root, role: 'conserto', what: 'consertando uma entrega' },
+        { projectDir: info.root, role: 'conserto', what: 'consertando uma entrega', smart: true },
       );
       const parsed = parseFileBlocks(text);
       const applied = await bench.apply(parsed.files);
+      traceApply('conserto', applied);
       const refused = [...parsed.rejected, ...applied.refused];
       const sha = await bench.commitMore(`VibeForge: conserto de "${op.title}"`);
-      const after = command && sha ? await bench.check(command) : before;
+      const after = command && sha ? await runCheck(bench, command, 'conserto-depois') : before;
       const said = proseOf(text, 240);
       await store.updateOperation(LOCAL_ACTOR, op.id, {
         tip: sha ?? tip,
@@ -915,11 +948,20 @@ export async function buildApp(options: AppOptions): Promise<FastifyInstance> {
           ? `Consertada por ${fixer.label}${refused.length > 0 ? `, com ${refused.length} recusa(s): ${refused.join('; ')}` : ''}.${said ? ` ${said}` : ''}`
           : `${fixer.label} não mudou nada${refused.length > 0 ? ` (recusado: ${refused.join('; ')})` : ''}.${said ? ` ${said}` : ''}`,
       });
+      if (trace) {
+        trace.status = after && !after.ok ? 'incompleta' : 'ok';
+        trace.add('fim', { smartCalls: 1, changed: Boolean(sha) });
+      }
       return opResult(project.id, op.id);
     } catch (error) {
+      if (trace) {
+        trace.status = 'falhou';
+        trace.add('fim', { error: error instanceof Error ? error.message : String(error) });
+      }
       return reply.code(500).send({ error: `Não foi possível consertar: ${error instanceof Error ? error.message : String(error)}` });
     } finally {
       await bench.close();
+      await saveTrace(trace);
     }
   });
 
@@ -1148,7 +1190,21 @@ export async function buildApp(options: AppOptions): Promise<FastifyInstance> {
       Connection: 'keep-alive',
       'X-Content-Type-Options': 'nosniff',
     });
-    const send = (event: ChatStreamEvent) => reply.raw.write(`data: ${JSON.stringify(event)}\n\n`);
+    const trace = tracing
+      ? new Trace({
+          kind: 'resposta',
+          question: args.question,
+          projectId: args.projectId,
+          projectName: args.projectId ? ((await store.getProject(LOCAL_ACTOR, args.projectId))?.name ?? null) : null,
+          conversationId: args.conversationId,
+        })
+      : null;
+    if (trace) enterTrace(trace);
+    const send = (event: ChatStreamEvent) => {
+      // O rastro guarda os passos (rota, avisos, pedaços), não cada pedacinho de texto.
+      if (trace && event.type !== 'delta' && event.type !== 'thinking' && event.type !== 'start' && event.type !== 'done') trace.add('evento', { event });
+      reply.raw.write(`data: ${JSON.stringify(event)}\n\n`);
+    };
 
     const assistantMessageId = randomUUID();
     send({ type: 'start', userMessage: args.userMessage, assistantMessageId, replacedMessageId: args.replacedMessageId });
@@ -1167,6 +1223,7 @@ export async function buildApp(options: AppOptions): Promise<FastifyInstance> {
       pictures.length > 0 && chosen.tier === 'fast' && args.plan.smart.length > 0
         ? { tier: 'smart' as const, reason: 'imagem anexada', triage: false }
         : chosen;
+    trace?.add('inicio', { mode: args.mode, decision, attachments: attached.length, history: args.history.length });
     // No nível rápido, alterna entre as gratuitas: assim nenhuma delas fica parada nem estoura o teto sozinha.
     const plan = decision.tier === 'fast' ? { ...args.plan, fast: rotation.spread(args.plan.fast) } : args.plan;
     // O texto dos anexos vai junto com a pergunta; as imagens vão como imagem (ou caminho).
@@ -1267,13 +1324,37 @@ export async function buildApp(options: AppOptions): Promise<FastifyInstance> {
         model: candidate.model,
         what: null,
       });
+      const started = performance.now();
+      let output = '';
+      let failure: string | null = null;
+      callTools = {};
       try {
-        yield* streamFor(candidate, req);
+        for await (const chunk of streamFor(candidate, req)) {
+          if (chunk.type === 'text') output += chunk.text;
+          yield chunk;
+        }
+      } catch (error) {
+        failure = error instanceof Error ? error.message : String(error);
+        throw error;
       } finally {
         done();
+        trace?.llm({
+          role: ROLE_OF_TIER[candidate.tier],
+          tier: candidate.tier === 'smart' ? 'smart' : 'fast',
+          provider: candidate.provider,
+          model: candidate.model,
+          system: req.system,
+          input: turns.at(-1)?.content ?? '',
+          output,
+          ms: Math.round(performance.now() - started),
+          error: failure,
+          tools: callTools,
+        });
       }
     };
 
+    /** Ferramentas que o programa de assinatura usou na chamada em andamento (para o rastro). */
+    let callTools: Record<string, number> = {};
     const streamFor = async function* (candidate: Candidate, req: StreamRequest) {
       if (isLocalProvider(candidate.provider)) {
         // O rápido não lê o projeto: ler arquivos custa tempo, e ele existe para responder na hora.
@@ -1300,6 +1381,7 @@ export async function buildApp(options: AppOptions): Promise<FastifyInstance> {
           projectDir: dir,
           onToolUse: (name) => {
             if (name === 'Read' || name === 'Glob' || name === 'Grep') projectReads += 1;
+            callTools[name] = (callTools[name] ?? 0) + 1;
           },
         })) {
           yield { type: 'text' as const, text };
@@ -1388,8 +1470,9 @@ export async function buildApp(options: AppOptions): Promise<FastifyInstance> {
             const refused: string[] = [];
             const deleted = new Set<string>();
             const command = run ? await checkCommandFor(args.projectId, run.info.root) : null;
-            const applyToBench = async (files: FileEdit[]) => {
+            const applyToBench = async (files: FileEdit[], stage = 'equipe', conflicts: unknown[] = []) => {
               const applied = await bench!.apply(files);
+              traceApply(stage, applied, conflicts);
               refused.push(...applied.refused);
               applied.deleted.forEach((d) => deleted.add(d));
               applied.written.forEach((w) => deleted.delete(w));
@@ -1401,7 +1484,7 @@ export async function buildApp(options: AppOptions): Promise<FastifyInstance> {
                 branchHint: args.question.split('\n')[0]!.slice(0, 60),
                 worktreesDir: worktreesDir(),
               });
-              await applyToBench(merged.files);
+              await applyToBench(merged.files, 'equipe', merged.conflicts);
               if (refused.length > 0) send({ type: 'notice', message: `As checagens recusaram: ${refused.join('; ')}.` });
               if (command && (await bench.changed()).length > 0) {
                 check = await verifyAndRepair(bench, command, ctx.team, send, abort.signal, deleted);
@@ -1458,7 +1541,7 @@ export async function buildApp(options: AppOptions): Promise<FastifyInstance> {
                 { ...run, read: (paths) => bench!.read(paths) },
               );
               const redoMerged = mergeTeamFiles(redo);
-              await applyToBench(redoMerged.files);
+              await applyToBench(redoMerged.files, `volta ${round + 1}`, redoMerged.conflicts);
               const redone = new Set(again.map((p) => p.title));
               results = [...results.filter((r) => !redone.has(r.piece.title)), ...redo];
               merged = { files: redoMerged.files, conflicts: redoMerged.conflicts };
@@ -1533,10 +1616,20 @@ export async function buildApp(options: AppOptions): Promise<FastifyInstance> {
         piecePromptChars,
       });
       send({ type: 'done', message });
+      if (trace) {
+        trace.status = /Entrega incompleta/.test(delivery) ? 'incompleta' : 'ok';
+        trace.add('fim', { smartCalls, tier: candidate.tier, provider: candidate.provider, answerChars: text.length, delivery: clip(delivery, 4_000) });
+      }
     } catch (error) {
       app.log.warn('falha ao obter resposta dos provedores');
       if (!abort.signal.aborted) send({ type: 'error', message: describeAnyError(error) });
+      if (trace) {
+        trace.status = abort.signal.aborted ? 'parado' : 'falhou';
+        trace.add('fim', { error: error instanceof Error ? error.message : String(error) });
+      }
     } finally {
+      // Grava antes de fechar: quem pede o rastro logo depois já o encontra.
+      await saveTrace(trace);
       reply.raw.end();
     }
   }
@@ -1580,13 +1673,32 @@ export async function buildApp(options: AppOptions): Promise<FastifyInstance> {
     model: string,
     prompt: string,
     signal: AbortSignal,
-    options: { projectDir?: string; quick?: boolean; role?: LiveRole; what?: string } = {},
+    options: { projectDir?: string; quick?: boolean; role?: LiveRole; what?: string; smart?: boolean } = {},
   ): Promise<string> {
     const done = startLive({ role: options.role ?? 'executor', provider, label: labelOf(provider), model, what: options.what ?? null });
+    const started = performance.now();
+    let output = '';
+    let failure: string | null = null;
     try {
-      return await askWorkerNow(provider, model, prompt, signal, options);
+      output = await askWorkerNow(provider, model, prompt, signal, options);
+      return output;
+    } catch (error) {
+      failure = error instanceof Error ? error.message : String(error);
+      throw error;
     } finally {
       done();
+      currentTrace()?.llm({
+        role: options.role ?? 'executor',
+        tier: options.smart ? 'smart' : 'worker',
+        provider,
+        model,
+        what: options.what ?? null,
+        system: WORKER_SYSTEM_PROMPT,
+        input: prompt,
+        output,
+        ms: Math.round(performance.now() - started),
+        error: failure,
+      });
     }
   }
 
@@ -1625,6 +1737,26 @@ export async function buildApp(options: AppOptions): Promise<FastifyInstance> {
     }
     if (!text.trim()) throw new Error('Resposta vazia.');
     return text.trim();
+  }
+
+  /** Roda a verificação e anota no rastro: o comando, se passou, quanto tempo, e o fim da saída. */
+  async function runCheck(bench: Workbench, command: string, stage: string) {
+    const started = performance.now();
+    const result = await bench.check(command);
+    currentTrace()?.add('verificacao', {
+      stage,
+      command,
+      ok: result.ok,
+      timedOut: result.timedOut,
+      ms: Math.round(performance.now() - started),
+      output: clip(result.output, 8_000),
+    });
+    return result;
+  }
+
+  /** O que entrou (e o que foi recusado) ao juntar arquivos na cópia, para o rastro. */
+  function traceApply(stage: string, applied: { written: string[]; deleted: string[]; refused: string[] }, conflicts: unknown[] = []) {
+    currentTrace()?.add('juntar', { stage, written: applied.written, deleted: applied.deleted, refused: applied.refused, conflicts });
   }
 
   /** Recusa das checagens sem IA: a mensagem é nossa e vai para a tela como está. */
@@ -1666,22 +1798,39 @@ export async function buildApp(options: AppOptions): Promise<FastifyInstance> {
 
     // Checagens sem IA. Qualquer falha aqui faz outro executor tentar o mesmo pedaço.
     const { files, rejected } = parseFileBlocks(text);
+    const trace = currentTrace();
+    trace?.add('pedaco', {
+      title: piece.title,
+      executor: labelOf(provider),
+      model,
+      files: files.map((f) => ({
+        path: f.path,
+        mode: f.delete ? 'apagar' : f.replacements ? 'trocas' : 'inteiro',
+        lines: f.replacements ? undefined : f.content.split('\n').length,
+        hunks: f.replacements?.length,
+      })),
+      rejected,
+    });
+    const refuse = (reason: string) => {
+      trace?.add('checagem', { title: piece.title, executor: labelOf(provider), reason });
+      return new CheckRefusal(reason);
+    };
     const broken = rejected.filter((r) => /cortado|mal formada/.test(r));
-    if (broken.length > 0) throw new CheckRefusal(`resposta com problema: ${broken.join('; ')}`);
+    if (broken.length > 0) throw refuse(`resposta com problema: ${broken.join('; ')}`);
     // Pedaço que devia escrever e não escreveu nada falhou: outra IA tenta.
-    if (files.length === 0 && piece.writes.length > 0) throw new CheckRefusal('não devolveu nenhum arquivo');
+    if (files.length === 0 && piece.writes.length > 0) throw refuse('não devolveu nenhum arquivo');
     const allowShrink = ASKS_REMOVAL.test(`${piece.title} ${piece.prompt}`);
     const known = new Map((attached ?? []).map((f) => [f.path, f.content]));
     for (const file of files) {
       if (file.delete) continue;
       const current = known.has(file.path) ? known.get(file.path)! : ((await readFiles([file.path]))[0]?.content ?? null);
       if (file.replacements) {
-        if (current === null) throw new CheckRefusal(`${file.path}: troca num arquivo que não existe`);
+        if (current === null) throw refuse(`${file.path}: troca num arquivo que não existe`);
         const result = applyReplacements(current, file.replacements);
-        if ('error' in result) throw new CheckRefusal(`${file.path}: ${result.error}`);
+        if ('error' in result) throw refuse(`${file.path}: ${result.error}`);
       } else if (current !== null && !allowShrink) {
         const shrink = shrinkProblem(current, file.content);
-        if (shrink) throw new CheckRefusal(`${file.path}: ${shrink}`);
+        if (shrink) throw refuse(`${file.path}: ${shrink}`);
       }
       if (allowShrink) file.allowShrink = true;
     }
@@ -1740,7 +1889,7 @@ export async function buildApp(options: AppOptions): Promise<FastifyInstance> {
     deleted: Set<string>,
   ): Promise<CheckSummary> {
     send({ type: 'notice', message: `Rodando a verificação: ${command}` });
-    let result = await bench.check(command);
+    let result = await runCheck(bench, command, 'equipe');
     let repairs = 0;
     const ladder = repairLadder(team);
     while (!result.ok && repairs < ladder.length && !signal.aborted) {
@@ -1759,6 +1908,7 @@ export async function buildApp(options: AppOptions): Promise<FastifyInstance> {
         await store.recordUsage(LOCAL_ACTOR, { provider: fixer.provider, model, tier: 'fast', outcome: 'answered' });
         if (edits.length === 0) continue;
         const applied = await bench.apply(edits);
+        traceApply(`conserto ${repairs} (${fixer.label})`, applied);
         applied.deleted.forEach((d) => deleted.add(d));
         applied.written.forEach((w) => deleted.delete(w));
         if (applied.written.length === 0 && applied.deleted.length === 0) continue;
@@ -1767,7 +1917,7 @@ export async function buildApp(options: AppOptions): Promise<FastifyInstance> {
         continue;
       }
       send({ type: 'notice', message: 'Rodando a verificação de novo.' });
-      result = await bench.check(command);
+      result = await runCheck(bench, command, `conserto ${repairs}`);
     }
     send({
       type: 'notice',
@@ -1813,13 +1963,14 @@ export async function buildApp(options: AppOptions): Promise<FastifyInstance> {
       const fixes = parseFileBlocks(options.reviewText).files;
       if (fixes.length > 0) {
         const applied = await bench.apply(fixes);
+        traceApply('revisao', applied);
         options.refused.push(...applied.refused);
         applied.deleted.forEach((d) => options.deleted.add(d));
         applied.written.forEach((w) => options.deleted.delete(w));
         // A revisão mexeu nos arquivos: confere de novo, para a entrega dizer a verdade.
         if (options.command) {
           options.send({ type: 'notice', message: 'Conferindo as correções da revisão.' });
-          const final = await bench.check(options.command);
+          const final = await runCheck(bench, options.command, 'depois da revisão');
           check = { command: options.command, ok: final.ok, output: final.output, repairs: check?.repairs ?? 0 };
         }
       }
@@ -1834,15 +1985,17 @@ export async function buildApp(options: AppOptions): Promise<FastifyInstance> {
             projectDir: project.root,
             role: 'conserto',
             what: 'último conserto da verificação',
+            smart: true,
           });
           smartCalls += 1;
           const edits = parseFileBlocks(text).files;
           if (edits.length > 0) {
             const applied = await bench.apply(edits);
+            traceApply('conserto do Claude', applied);
             options.refused.push(...applied.refused);
             applied.deleted.forEach((d) => options.deleted.add(d));
             applied.written.forEach((w) => options.deleted.delete(w));
-            const final = await bench.check(check.command);
+            const final = await runCheck(bench, check.command, 'depois do conserto do Claude');
             check = { command: check.command, ok: final.ok, output: final.output, repairs: check.repairs + 1 };
           }
         } catch {

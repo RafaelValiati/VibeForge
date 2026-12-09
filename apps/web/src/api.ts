@@ -12,6 +12,8 @@ import {
   type OperationDiff,
   type Project,
   type ProjectOverview,
+  type TraceFile,
+  type TraceSummary,
   type ProviderId,
   type ModelCatalog,
   type ProviderSettingsInput,
@@ -111,6 +113,11 @@ export const api = {
   /** O Claude conserta a entrega: mais um commit na mesma branch. */
   fixOperation: (id: string, op: string, note?: string) =>
     post<OperationResult>(project(id, `/operations/${encodeURIComponent(op)}/fix`), note ? { note } : {}),
+
+  // ---------- Rastros ----------
+
+  listTraces: (projectId?: string | null) => request<TraceSummary[]>(`/api/traces${projectId ? `?projectId=${encodeURIComponent(projectId)}` : ''}`),
+  getTrace: (id: string) => request<TraceFile>(`/api/traces/${encodeURIComponent(id)}`),
 
   // ---------- Anexos ----------
 

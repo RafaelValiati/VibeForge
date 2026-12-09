@@ -17,6 +17,7 @@ import { NewProjectDialog } from './components/NewProjectDialog';
 import { ProjectView } from './components/ProjectView';
 import { SettingsDialog } from './components/SettingsDialog';
 import { Sidebar } from './components/Sidebar';
+import { TraceView } from './components/TraceView';
 
 export interface StreamingState {
   id: string;
@@ -75,6 +76,8 @@ export function App() {
   /** A tela do projeto aberta no lugar do chat. */
   const [projectPage, setProjectPage] = useState<string | null>(null);
   const [welcome, setWelcome] = useState<string | null>(null);
+  /** Rastros abertos no lugar do chat: de um projeto, ou de todos (null dentro do objeto). */
+  const [tracesPage, setTracesPage] = useState<{ projectId: string | null } | null>(null);
   const [newProjectOpen, setNewProjectOpen] = useState(false);
   const [messages, setMessages] = useState<ChatMessage[]>([]);
   const [settings, setSettings] = useState<SettingsSnapshot>({
@@ -147,6 +150,7 @@ export function App() {
   const newSession = useCallback((projectId: string | null) => {
     abortRef.current?.abort();
     setProjectPage(null);
+    setTracesPage(null);
     setCurrentId(null);
     setDraftProjectId(projectId);
     setMessages([]);
@@ -156,6 +160,7 @@ export function App() {
 
   const openConversation = useCallback((id: string) => {
     setProjectPage(null);
+    setTracesPage(null);
     setCurrentId(id);
     setError(null);
     setSidebarOpen(false);
@@ -163,6 +168,7 @@ export function App() {
 
   const openProject = useCallback((id: string) => {
     setProjectPage(id);
+    setTracesPage(null);
     setWelcome(null);
     setSidebarOpen(false);
   }, []);
@@ -349,8 +355,15 @@ export function App() {
         onNewSession={newSession}
         onNewProject={() => setNewProjectOpen(true)}
         onOpenSettings={() => setSettingsOpen(true)}
+        onOpenTraces={() => {
+          setTracesPage({ projectId: null });
+          setSidebarOpen(false);
+        }}
+        tracesOpen={tracesPage !== null}
       />
-      {projectPage ? (
+      {tracesPage ? (
+        <TraceView key={tracesPage.projectId ?? 'todos'} projectId={tracesPage.projectId} onOpenSidebar={() => setSidebarOpen(true)} />
+      ) : projectPage ? (
         <ProjectView
           key={projectPage}
           projectId={projectPage}
@@ -365,6 +378,7 @@ export function App() {
             void refreshConversations();
           }}
           onOpenSidebar={() => setSidebarOpen(true)}
+          onOpenTraces={() => setTracesPage({ projectId: projectPage })}
         />
       ) : (
         <ChatView
@@ -391,7 +405,7 @@ export function App() {
           onMove={(projectId) => void moveConversation(projectId)}
         />
       )}
-      {!projectPage && panelOpen && (messages.length > 0 || streaming) && (
+      {!projectPage && !tracesPage && panelOpen && (messages.length > 0 || streaming) && (
         <ForgePanel messages={messages} streaming={streaming} settings={settings} overlay={!wide} onClose={togglePanel} />
       )}
       {settingsOpen && (
