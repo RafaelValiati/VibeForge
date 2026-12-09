@@ -86,6 +86,8 @@ import {
   createConversationSchema,
   listModelsSchema,
   providerIdSchema,
+  foldersSchema,
+  initRepoSchema,
   projectCheckSchema,
   projectSchema,
   providerSettingsSchema,
@@ -97,6 +99,7 @@ import {
   type LocalAgentStatus,
   type LiveCall,
   type LiveRole,
+  type FolderListing,
   type MemoryMetrics,
   type MemoryView,
   type TeamLive,
@@ -112,7 +115,9 @@ import {
 } from '@vibeforge/shared';
 import {
   Workbench,
+  initRepo,
   inspectProject,
+  listFolders,
   listWorkingFiles,
   readAtBase,
   readMemoryFile,
@@ -512,6 +517,28 @@ export async function buildApp(options: AppOptions): Promise<FastifyInstance> {
     if (!(await store.getProjectPath(LOCAL_ACTOR))) return reply.code(409).send({ error: 'Escolha a pasta do projeto primeiro.' });
     await store.saveCheckCommand(LOCAL_ACTOR, body.data.command || null);
     return settingsSnapshot();
+  });
+
+  /** Navega pelas pastas do computador, para escolher o projeto sem digitar caminho. */
+  app.get('/api/folders', async (request, reply) => {
+    const query = foldersSchema.safeParse(request.query ?? {});
+    if (!query.success) return reply.code(400).send({ error: 'Dados inválidos.' });
+    const listing = await listFolders(query.data.path);
+    const here = await inspectProject(listing.path);
+    const view: FolderListing = { ...listing, isRepo: !('error' in here) };
+    return view;
+  });
+
+  /** Cria o repositório git numa pasta que ainda não tem, e já deixa ela como projeto. */
+  app.post('/api/project/init', async (request, reply) => {
+    const body = initRepoSchema.safeParse(request.body);
+    if (!body.success) return reply.code(400).send({ error: 'Dados inválidos.' });
+    const result = await initRepo(body.data.path, { gitignore: body.data.gitignore });
+    if ('error' in result) return reply.code(400).send({ error: result.error });
+    // Só vira o projeto ativo quando dá para usar de verdade (precisa de um commit).
+    const usable = await inspectProject(result.root);
+    if (!('error' in usable)) await store.saveProjectPath(LOCAL_ACTOR, usable.root);
+    return { ...result, settings: await settingsSnapshot() };
   });
 
   /** Escolhe (ou desliga, com caminho vazio) a pasta em que a equipe trabalha. */

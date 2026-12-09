@@ -1,14 +1,16 @@
 import { execFileSync } from 'node:child_process';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import {
   Workbench,
   deliverToBranch,
   forgetProjectSymbols,
   projectSymbols,
+  initRepo,
   inspectProject,
+  listFolders,
   listProjectFiles,
   readAtBase,
   readMemoryFile,
@@ -421,5 +423,109 @@ describe('projectSymbols reaproveita só enquanto nada muda', () => {
     expect((await projectSymbols(repo)).find((f) => f.path === 'novo.ts')?.symbols).toEqual(['a']);
     writeFileSync(join(repo, 'novo.ts'), 'export const a = 1;\nexport const b = 2;\n');
     expect((await projectSymbols(repo)).find((f) => f.path === 'novo.ts')?.symbols).toEqual(['a', 'b']);
+  });
+});
+
+describe('listFolders', () => {
+  it('lista só pastas, marca as que já são repositório e sabe voltar', async () => {
+    mkdirSync(join(dir, 'outro-projeto'));
+    writeFileSync(join(dir, 'um-arquivo.txt'), 'x');
+    const listing = await listFolders(dir);
+    expect(listing.error).toBeNull();
+    expect(listing.entries.map((e) => e.name).sort()).toEqual(['fora', 'meu-app', 'outro-projeto']);
+    expect(listing.entries.find((e) => e.name === 'meu-app')?.isRepo).toBe(true);
+    expect(listing.entries.find((e) => e.name === 'outro-projeto')?.isRepo).toBe(false);
+    expect(listing.parent).toBe(dirname(dir));
+  });
+
+  it('não entra em .git nem em node_modules, e põe as ocultas no fim', async () => {
+    mkdirSync(join(dir, 'node_modules'));
+    mkdirSync(join(dir, '.cache'));
+    const names = (await listFolders(dir)).entries.map((e) => e.name);
+    expect(names).not.toContain('node_modules');
+    expect(names.at(-1)).toBe('.cache');
+  });
+
+  it('pasta que não existe vira um aviso, não um erro bruto', async () => {
+    expect(await listFolders(join(dir, 'nao-existe'))).toMatchObject({ entries: [], error: expect.stringMatching(/não existe/) });
+  });
+
+  it('sem caminho, começa na pasta pessoal e oferece atalhos', async () => {
+    const listing = await listFolders();
+    expect(listing.path).toBeTruthy();
+    expect(listing.shortcuts[0]).toMatchObject({ name: 'Pasta pessoal' });
+  });
+});
+
+describe('initRepo', () => {
+  let nova: string;
+  let previousConfig: string | undefined;
+  beforeEach(() => {
+    // Identidade do git só para o teste: o resultado não depende da máquina de quem roda.
+    previousConfig = process.env.GIT_CONFIG_GLOBAL;
+    const config = join(dir, 'gitconfig');
+    writeFileSync(config, '[user]\n\tname = Rafael\n\temail = r@x\n');
+    process.env.GIT_CONFIG_GLOBAL = config;
+    nova = join(dir, 'projeto-novo');
+    mkdirSync(join(nova, 'src'), { recursive: true });
+    writeFileSync(join(nova, 'src', 'app.ts'), 'export const app = 1;\n');
+    writeFileSync(join(nova, 'package.json'), '{"name":"novo"}');
+  });
+  afterEach(() => {
+    if (previousConfig === undefined) delete process.env.GIT_CONFIG_GLOBAL;
+    else process.env.GIT_CONFIG_GLOBAL = previousConfig;
+  });
+
+  it('cria o repositório, o .gitignore e o primeiro commit', async () => {
+    const result = (await initRepo(nova)) as { root: string; files: number; gitignoreCreated: boolean; warning: null };
+    expect(result.warning).toBeNull();
+    expect(result.files).toBe(3);
+    expect(sh(nova, 'log', '--format=%s', '-1')).toBe('Primeiro commit');
+    expect(result.gitignoreCreated).toBe(true);
+    // O .gitignore reconhece o ecossistema e protege os segredos.
+    const ignore = readFileSync(join(nova, '.gitignore'), 'utf8');
+    expect(ignore).toContain('node_modules/');
+    expect(ignore).toContain('.env');
+    expect(ignore).not.toContain('target/');
+  });
+
+  it('não toca num .gitignore que já existe', async () => {
+    writeFileSync(join(nova, '.gitignore'), 'meu-proprio\n');
+    const result = (await initRepo(nova)) as { gitignoreCreated: boolean };
+    expect(result.gitignoreCreated).toBe(false);
+    expect(readFileSync(join(nova, '.gitignore'), 'utf8')).toBe('meu-proprio\n');
+  });
+
+  it('recusa pasta que já é repositório, dizendo que é só escolher', async () => {
+    expect(await initRepo(repo)).toMatchObject({ error: expect.stringMatching(/já faz parte de um repositório/) });
+    // E recusa uma subpasta dele também.
+    expect(await initRepo(join(repo, 'src'))).toMatchObject({ error: expect.stringMatching(/já faz parte/) });
+  });
+
+  it('pasta vazia vira repositório pronto para usar, com o .gitignore no primeiro commit', async () => {
+    const vazia = join(dir, 'vazia');
+    mkdirSync(vazia);
+    expect(await initRepo(vazia)).toMatchObject({ files: 1, gitignoreCreated: true, warning: null });
+    expect(sh(vazia, 'ls-tree', '-r', '--name-only', 'HEAD')).toBe('.gitignore');
+  });
+
+  it('pasta vazia e sem .gitignore pedido: repositório criado, sem commit, com aviso', async () => {
+    const vazia = join(dir, 'vazia2');
+    mkdirSync(vazia);
+    expect(await initRepo(vazia, { gitignore: false })).toMatchObject({ files: 0, warning: expect.stringMatching(/vazia/) });
+    expect(existsSync(join(vazia, '.git'))).toBe(true);
+  });
+
+  it('arquivos demais: não commita e explica o que fazer', async () => {
+    const grande = join(dir, 'grande');
+    mkdirSync(join(grande, 'muitos'), { recursive: true });
+    for (let i = 0; i < 5_001; i += 1) writeFileSync(join(grande, 'muitos', `a${i}.txt`), 'x');
+    const result = (await initRepo(grande)) as { warning: string };
+    expect(result.warning).toMatch(/pasta de dependências entrou junto/);
+    expect(sh(grande, 'status', '--porcelain', '--untracked-files=no')).toBe('');
+  });
+
+  it('pasta que não existe', async () => {
+    expect(await initRepo(join(dir, 'fantasma'))).toMatchObject({ error: expect.stringMatching(/não existe/) });
   });
 });

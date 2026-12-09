@@ -292,6 +292,26 @@ export const projectCheckSchema = z.object({
   command: z.string().trim().max(500),
 });
 
+export const foldersSchema = z.object({ path: z.string().trim().max(1000).optional() });
+export const initRepoSchema = z.object({ path: z.string().trim().min(1).max(1000), gitignore: z.boolean().default(true) });
+
+export interface FolderEntry {
+  name: string;
+  path: string;
+  isRepo: boolean;
+  hidden: boolean;
+}
+
+export interface FolderListing {
+  path: string;
+  parent: string | null;
+  entries: FolderEntry[];
+  shortcuts: Array<{ name: string; path: string }>;
+  error: string | null;
+  /** Esta pasta já é um repositório git: dá para usar como projeto direto. */
+  isRepo: boolean;
+}
+
 export const projectSchema = z.object({
   /** Vazio desliga o projeto. */
   path: z.string().trim().max(1000),
