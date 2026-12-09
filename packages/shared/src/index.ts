@@ -251,6 +251,33 @@ export interface ProjectStatus {
   checkCommand: string | null;
   /** O que o VibeForge sugere, olhando o projeto. Só uma sugestão: quem liga é o usuário. */
   suggestedCheck: string | null;
+  /** A memória do projeto (.vibeforge/memoria.md). Null quando a pasta não está acessível. */
+  memory: { exists: boolean; entries: number; pending: number } | null;
+}
+
+/** A memória como está agora, com o que ainda espera a próxima entrega. */
+export interface MemoryView {
+  exists: boolean;
+  /** O arquivo na pasta do projeto, como está agora. */
+  text: string;
+  pending: Array<{ kind: 'remember' | 'forget'; text: string; createdAt: number }>;
+}
+
+export interface MetricsGroup {
+  responses: number;
+  avgProjectReads: number;
+  avgInputChars: number;
+  avgMemoryChars: number;
+  avgPiecePromptChars: number;
+  teamResponses: number;
+  regenerateRate: number;
+}
+
+/** Respostas do Inteligente com e sem memória, para ver se ela economiza de verdade. */
+export interface MemoryMetrics {
+  since: number;
+  withMemory: MetricsGroup;
+  withoutMemory: MetricsGroup;
 }
 
 export const projectCheckSchema = z.object({

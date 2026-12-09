@@ -86,6 +86,18 @@ Em **Configurações → Projeto**, escolha a pasta de um repositório git. A pa
 
 Proteções: nenhum caminho fora do projeto, nada dentro de `.git`, nenhum link simbólico seguido ao gravar, e os hooks do repositório não rodam no commit do VibeForge.
 
+## Memória do projeto
+
+Com um projeto escolhido, o VibeForge mantém a memória dele em `.vibeforge/memoria.md`, um arquivo que você lê e edita: **Básico** (stack, como rodar), **Padrões**, **Decisões** e **Andamento**.
+
+- **Quem recebe:** o Inteligente recebe o Básico, os Padrões e só as decisões que têm a ver com o pedido (até 6 mil caracteres). Cada executor recebe as decisões ligadas aos arquivos do pedaço dele (até 3 mil). O Rápido não recebe nada: o "oi" continua na hora.
+- **Como entra:** a memória vai como informação, não como ordem. Se ela contradisser o código, o código vale.
+- **Como é atualizada:** depois de cada entrega da equipe, uma IA grátis propõe o que mudar a partir dos fatos (arquivos mudados, verificação, revisão), e o VibeForge aplica com regras fixas. A atualização automática nunca tira o que você escreveu nem o que é `[fixo]`, e nunca guarda segredo. A memória vai num commit à parte na mesma branch da entrega, e você vê no diff antes do merge.
+- **Você manda:** "lembra que a gente usa pnpm" vira anotação fixa e já vale na próxima resposta; "esquece..." tira uma anotação (se o pedido bater com mais de uma, o VibeForge pergunta qual). Os dois respondem na hora, sem chamar IA nenhuma. Vão para o arquivo na próxima entrega, ou agora, com "Salvar memória agora" em Configurações → Projeto.
+- **Anotação velha:** cada decisão automática guarda os arquivos e o commit. Se esses arquivos mudaram muito desde então, ela vai marcada como "pode estar desatualizada".
+- **Fora do VibeForge:** um trecho marcado no `CLAUDE.md` e no `AGENTS.md` aponta para a memória, para o Claude Code e o Codex acharem ela sozinhos. O resto desses arquivos não é tocado.
+- **Está economizando?** Configurações → Projeto mostra, para as respostas do Inteligente nos últimos 30 dias, com e sem memória: arquivos lidos por resposta, tamanho das instruções da equipe, respostas refeitas e quanto de memória foi junto.
+
 ## Segurança e privacidade
 
 - O servidor só aceita conexões do próprio computador (127.0.0.1) e confere o cabeçalho `Host`, o que bloqueia ataques de DNS rebinding.

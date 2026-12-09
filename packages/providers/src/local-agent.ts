@@ -149,6 +149,8 @@ export interface LocalAgentRun {
   cwd: string;
   /** Libera Read, Glob e Grep para ler o projeto. Escrever e executar continuam bloqueados. */
   readProject?: boolean;
+  /** Avisa cada ferramenta que o agente usou (para medir quanto ele lê do projeto). */
+  onToolUse?: (name: string) => void;
   signal: AbortSignal;
 }
 
@@ -237,6 +239,7 @@ export async function* streamLocalAgent(run: LocalAgentRun): AsyncGenerator<stri
   let fallback = '';
   let failure: string | null = null;
 
+  const toolsSeen = new Set<string>();
   const handle = (line: string) => {
     let event: Record<string, unknown>;
     try {
@@ -245,6 +248,17 @@ export async function* streamLocalAgent(run: LocalAgentRun): AsyncGenerator<stri
       return; // linha que não é JSON: ignora, o texto vem pelos eventos
     }
     const type = event.type;
+
+    if (type === 'assistant' && run.onToolUse) {
+      const blocks = (event.message as { content?: Array<{ type?: string; id?: string; name?: string }> } | undefined)?.content ?? [];
+      for (const block of blocks) {
+        if (block.type !== 'tool_use' || !block.name) continue;
+        const id = block.id ?? `${block.name}:${toolsSeen.size}`;
+        if (toolsSeen.has(id)) continue;
+        toolsSeen.add(id);
+        run.onToolUse(block.name);
+      }
+    }
 
     if (type === 'stream_event') {
       const inner = event.event as { type?: string; delta?: { type?: string; text?: string } } | undefined;
@@ -328,6 +342,8 @@ export interface LocalAgentAdapter {
     signal: AbortSignal;
     /** Pasta do projeto, quando o usuário escolheu uma: o agente pode ler, nunca escrever. */
     projectDir?: string;
+    /** Cada ferramenta usada pelo agente, para medir quanto ele lê do projeto. */
+    onToolUse?: (name: string) => void;
   }): AsyncIterable<string>;
 }
 
@@ -354,6 +370,7 @@ export function createLocalAgentAdapter(cwd: string): LocalAgentAdapter {
         history: options.history,
         cwd: options.projectDir ?? cwd,
         readProject: Boolean(options.projectDir),
+        onToolUse: options.onToolUse,
         signal: options.signal,
       });
     },

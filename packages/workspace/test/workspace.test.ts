@@ -9,9 +9,11 @@ import {
   inspectProject,
   listProjectFiles,
   readAtBase,
+  readMemoryFile,
   safeDelete,
   safeWrite,
   snapshotWorkingTree,
+  staleNotes,
   suggestCheckCommand,
 } from '../src/index.js';
 
@@ -331,5 +333,57 @@ describe('suggestCheckCommand', () => {
   it('reconhece outras linguagens', async () => {
     writeFileSync(join(repo, 'Cargo.toml'), '[package]');
     expect(await suggestCheckCommand(repo)).toBe('cargo test');
+  });
+});
+
+describe('memória no projeto', () => {
+  it('lê o arquivo da pasta, sem seguir link', async () => {
+    mkdirSync(join(repo, '.vibeforge'));
+    writeFileSync(join(repo, '.vibeforge', 'memoria.md'), '## Básico\n- x\n');
+    expect(await readMemoryFile(repo)).toBe('## Básico\n- x\n');
+    rmSync(join(repo, '.vibeforge'), { recursive: true });
+    writeFileSync(join(outside, 'falsa.md'), 'segredo');
+    symlinkSync(outside, join(repo, '.vibeforge'));
+    expect(await readMemoryFile(repo)).toBeNull();
+  });
+
+  it('sem arquivo, null', async () => {
+    expect(await readMemoryFile(repo)).toBeNull();
+  });
+
+  it('anotação vira possivelmente velha quando os arquivos dela mudam bastante', async () => {
+    const commit = sh(repo, 'rev-parse', 'HEAD');
+    const big = Array.from({ length: 60 }, (_, i) => `export const linha${i} = ${i};`).join('\n');
+    writeFileSync(join(repo, 'src', 'app.ts'), `${big}\n`);
+    const stale = await staleNotes(repo, [
+      { commit, files: ['src/app.ts'] },
+      { commit, files: ['README.md'] },
+      { commit: 'deadbeef', files: ['src/app.ts'] },
+    ]);
+    expect(stale.has(`${commit}|src/app.ts`)).toBe(true);
+    expect(stale.has(`${commit}|README.md`)).toBe(false);
+    // Commit desconhecido: sem como saber, sem aviso.
+    expect(stale.has('deadbeef|src/app.ts')).toBe(false);
+  });
+
+  it('arquivo que sumiu deixa a anotação velha', async () => {
+    const commit = sh(repo, 'rev-parse', 'HEAD');
+    rmSync(join(repo, 'README.md'));
+    expect((await staleNotes(repo, [{ commit, files: ['README.md'] }])).has(`${commit}|README.md`)).toBe(true);
+  });
+
+  it('commitMore põe um segundo commit na mesma branch', async () => {
+    const bench = await Workbench.open({ root: repo, base: sh(repo, 'rev-parse', 'HEAD'), branchHint: 'm', worktreesDir: join(dir, 'wt') });
+    try {
+      await bench.apply([{ path: 'a.ts', content: 'a\n' }]);
+      const first = await bench.commit('trabalho');
+      expect(await bench.commitMore('nada mudou')).toBeNull();
+      await bench.apply([{ path: '.vibeforge/memoria.md', content: '# Memória\n' }]);
+      const second = await bench.commitMore('memória');
+      expect(second).not.toBeNull();
+      expect(sh(repo, 'log', '--format=%s', '-2', first!.branch)).toBe('memória\ntrabalho');
+    } finally {
+      await bench.close();
+    }
   });
 });

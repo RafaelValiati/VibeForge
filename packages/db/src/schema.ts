@@ -166,3 +166,53 @@ export const projectSettings = sqliteTable(
   },
   (t) => [primaryKey({ columns: [t.workspaceId, t.userId] })],
 );
+
+/**
+ * "Lembra que..." e "esquece..." ditos no chat, esperando a próxima entrega:
+ * a memória só muda dentro de uma branch, nunca direto na pasta do usuário.
+ */
+export const memoryPending = sqliteTable(
+  'memory_pending',
+  {
+    id: text('id').primaryKey(),
+    workspaceId: text('workspace_id')
+      .notNull()
+      .references(() => workspaces.id),
+    userId: text('user_id')
+      .notNull()
+      .references(() => users.id),
+    /** Pasta do projeto: cada projeto tem a sua fila. */
+    projectPath: text('project_path').notNull(),
+    kind: text('kind', { enum: ['remember', 'forget'] }).notNull(),
+    text: text('text').notNull(),
+    createdAt: createdAt(),
+  },
+  (t) => [index('memory_pending_by_project').on(t.workspaceId, t.userId, t.projectPath)],
+);
+
+/** Medidas de cada resposta, para saber se a memória economiza de verdade (Etapa 0 do plano). */
+export const responseMetrics = sqliteTable(
+  'response_metrics',
+  {
+    messageId: text('message_id').primaryKey(),
+    workspaceId: text('workspace_id')
+      .notNull()
+      .references(() => workspaces.id),
+    userId: text('user_id')
+      .notNull()
+      .references(() => users.id),
+    tier: text('tier', { enum: ['fast', 'smart', 'frontend'] }).notNull(),
+    /** Caracteres de memória que foram junto com a mensagem (0: sem memória). */
+    memoryChars: integer('memory_chars').notNull().default(0),
+    /** Caracteres de instrução e histórico enviados ao modelo que respondeu. */
+    inputChars: integer('input_chars').notNull().default(0),
+    /** Arquivos que o Claude abriu ou procurou no projeto para responder. */
+    projectReads: integer('project_reads').notNull().default(0),
+    pieces: integer('pieces').notNull().default(0),
+    /** Tamanho médio da instrução de cada pedaço, quando houve divisão. */
+    piecePromptChars: integer('piece_prompt_chars').notNull().default(0),
+    regenerated: integer('regenerated', { mode: 'boolean' }).notNull().default(false),
+    createdAt: createdAt(),
+  },
+  (t) => [index('response_metrics_by_time').on(t.workspaceId, t.userId, t.createdAt)],
+);

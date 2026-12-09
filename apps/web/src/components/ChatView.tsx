@@ -288,6 +288,10 @@ function MessageItem({
         </div>
         <div className="mt-2.5 flex flex-wrap items-center gap-2">
           {message.tier && <TierBadge tier={message.tier} provider={message.provider} reason={message.routeReason} />}
+          {!message.tier && message.routeReason && (
+            // Resposta do próprio VibeForge (ex.: "lembra que..."): nenhuma IA foi chamada.
+            <span className="rounded-full border border-ink-700 px-2.5 py-0.5 text-xs text-ink-400">{message.routeReason}</span>
+          )}
           <CopyButton text={message.content} />
           {canUpgrade && (
             <button

@@ -1215,3 +1215,241 @@ describe('ponto de partida, apagar e verificação', () => {
     expect(other.json().project.checkCommand).toBeNull();
   });
 });
+
+describe('memória do projeto', () => {
+  let repo: string;
+  const fence = '```';
+  const git = (...args: string[]) =>
+    execFileSync('git', args, { cwd: repo, encoding: 'utf8', env: { ...process.env, GIT_CONFIG_GLOBAL: '/dev/null' } }).trim();
+
+  beforeEach(() => {
+    repo = join(dir, 'app-memoria');
+    mkdirSync(join(repo, 'src'), { recursive: true });
+    git('init', '-q', '-b', 'main');
+    git('config', 'user.name', 'Rafael');
+    git('config', 'user.email', 'r@x');
+    writeFileSync(join(repo, 'src', 'app.ts'), 'export const app = 1;\n');
+    git('add', '-A');
+    git('commit', '-q', '-m', 'inicio');
+  });
+
+  const useProject = () => app.inject({ method: 'PUT', url: '/api/project', headers: auth, payload: { path: repo } });
+  const textOfLast = (events: ChatStreamEvent[]) => (events.find((e) => e.type === 'done') as { message: { content: string } }).message.content;
+
+  /** Claude pela assinatura guardando o que recebeu; Groq e Gemini prontos como equipe. */
+  async function team(answers: string[] = []) {
+    const calls: Array<{ system: string; last: string }> = [];
+    localAgent.stream = async function* (options) {
+      calls.push({ system: options.system, last: options.history.at(-1)?.content ?? '' });
+      options.onToolUse?.('Read');
+      options.onToolUse?.('Grep');
+      options.onToolUse?.('Bash');
+      yield answers[calls.length - 1] ?? 'ok';
+    };
+    for (const [id, model] of [
+      ['groq', 'llama-3.1-8b-instant'],
+      ['gemini', 'gemini-3.8-flash'],
+    ] as const) {
+      await app.inject({ method: 'PUT', url: `/api/providers/${id}`, headers: auth, payload: { enabled: true, model, apiKey: 'chave' } });
+    }
+    await app.inject({ method: 'PUT', url: '/api/providers/claude-code', headers: auth, payload: { enabled: true, model: 'sonnet' } });
+    return calls;
+  }
+
+  it('"lembra que" sem projeto explica onde a memória fica, sem chamar IA', async () => {
+    let called = false;
+    localAgent.stream = async function* () {
+      called = true;
+      yield 'x';
+    };
+    const id = (await newConversation()).id as string;
+    const events = await say(id, 'lembra que a gente sempre usa pnpm');
+    expect(textOf(events)).toMatch(/escolha a pasta do projeto/);
+    expect(called).toBe(false);
+    expect((events.find((e) => e.type === 'done') as { message: { provider: null } }).message.provider).toBeNull();
+  });
+
+  it('"lembra que" vale já na próxima resposta do Inteligente, e o Rápido não recebe memória', async () => {
+    const calls = await team(['Usando pnpm, claro.']);
+    await useProject();
+    const id = (await newConversation()).id as string;
+
+    const ack = await say(id, 'lembra que a gente sempre usa pnpm');
+    expect(textOf(ack)).toMatch(/Anotado como fixo: “a gente sempre usa pnpm”/);
+    const view = (await app.inject({ method: 'GET', url: '/api/memory', headers: auth })).json();
+    expect(view.pending).toMatchObject([{ kind: 'remember', text: 'a gente sempre usa pnpm' }]);
+
+    await say(id, 'como eu instalo as dependências do projeto inteiro?', 'smart');
+    expect(calls[0]!.system).toContain('MEMÓRIA DO PROJETO');
+    expect(calls[0]!.system).toContain('a gente sempre usa pnpm');
+
+    const prompts: string[] = [];
+    // O rápido alterna entre as gratuitas: as duas ficam de olho.
+    const capture = new MockLanguageModelV4({
+      doStream: async (call) => {
+        prompts.push(JSON.stringify(call.prompt));
+        return (streamingModel(['oi!']) as unknown as { doStream: (c: unknown) => unknown }).doStream(call) as never;
+      },
+    });
+    models.groq = capture;
+    models.gemini = capture;
+    await say(id, 'oi', 'fast');
+    expect(prompts.length).toBeGreaterThan(0);
+    expect(prompts.join('')).not.toContain('MEMÓRIA DO PROJETO');
+  });
+
+  it('o arquivo da pasta vale na hora, e só entra o que interessa ao pedido', async () => {
+    const calls = await team();
+    mkdirSync(join(repo, '.vibeforge'));
+    writeFileSync(
+      join(repo, '.vibeforge', 'memoria.md'),
+      '## Básico\n- Stack: Fastify e React.\n\n## Decisões\n- Pagamentos pelo Stripe, por causa do Pix.\n- Autenticação por sessão em cookie.\n',
+    );
+    await useProject();
+    const id = (await newConversation()).id as string;
+    await say(id, 'quero mudar o fluxo de pagamentos para aceitar boleto', 'smart');
+    expect(calls[0]!.system).toContain('Stack: Fastify e React.');
+    expect(calls[0]!.system).toContain('Pagamentos pelo Stripe');
+    expect(calls[0]!.system).not.toContain('sessão em cookie');
+  });
+
+  it('avisa quando uma anotação pode ter ficado velha', async () => {
+    const calls = await team();
+    const head = git('rev-parse', 'HEAD').slice(0, 7);
+    mkdirSync(join(repo, '.vibeforge'));
+    writeFileSync(join(repo, '.vibeforge', 'memoria.md'), `## Decisões\n- O app exporta uma constante só. (arquivos: src/app.ts; commit: ${head})\n`);
+    writeFileSync(join(repo, 'src', 'app.ts'), `${Array.from({ length: 60 }, (_, i) => `export const c${i} = ${i};`).join('\n')}\n`);
+    await useProject();
+    const id = (await newConversation()).id as string;
+    await say(id, 'o que o app exporta hoje?', 'smart');
+    expect(calls[0]!.system).toMatch(/O app exporta uma constante só\. \(pode estar desatualizada/);
+  });
+
+  it('"esquece" ambíguo não apaga nada; preciso apaga e vale na hora', async () => {
+    const calls = await team();
+    mkdirSync(join(repo, '.vibeforge'));
+    writeFileSync(join(repo, '.vibeforge', 'memoria.md'), '## Padrões\n- Sempre pnpm, nunca npm.\n- Como rodar: pnpm dev\n');
+    await useProject();
+    const id = (await newConversation()).id as string;
+    expect(textOf(await say(id, 'esquece pnpm'))).toMatch(/Achei 2 anotações com isso e não apaguei nenhuma/);
+    expect(textOf(await say(id, 'esquece que é sempre pnpm'))).toMatch(/Esquecido: “Sempre pnpm, nunca npm\.”/);
+    await say(id, 'como rodar o projeto em desenvolvimento?', 'smart');
+    expect(calls[0]!.system).not.toContain('Sempre pnpm');
+    expect(calls[0]!.system).toContain('Como rodar: pnpm dev');
+  });
+
+  it('a entrega da equipe atualiza a memória num commit à parte, com o commit do trabalho', async () => {
+    const plan = JSON.stringify({
+      pedacos: [
+        { titulo: 'Rota', instrucao: 'Crie a rota', peso: 'media', escrever: ['src/rota.ts'] },
+        { titulo: 'Schema', instrucao: 'Crie o schema', peso: 'leve', escrever: ['db/schema.sql'] },
+      ],
+    });
+    await team([`[[DIVIDIR]]${plan}`, 'Pronto.']);
+    await useProject();
+    const id0 = (await newConversation()).id as string;
+    await say(id0, 'lembra que o banco é SQLite');
+
+    const files = `${fence}ts arquivo=src/rota.ts\nexport const rota = 1;\n${fence}\n${fence}sql arquivo=db/schema.sql\nCREATE TABLE u(id int);\n${fence}`;
+    const ops = JSON.stringify({
+      adicionar: [
+        { secao: 'decisoes', texto: 'Rotas novas ficam em src/rota.ts.', arquivos: ['src/rota.ts'] },
+        { secao: 'andamento', texto: 'Feito: cadastro de usuários.' },
+      ],
+      remover: [],
+    });
+    const memoryAware = new MockLanguageModelV4({
+      doStream: async (call) => {
+        const answer = JSON.stringify(call.prompt).includes('Você mantém a memória') ? ops : files;
+        return (streamingModel([answer]) as unknown as { doStream: (c: unknown) => unknown }).doStream(call) as never;
+      },
+    });
+    models.groq = memoryAware;
+    models.gemini = memoryAware;
+
+    const id = (await newConversation()).id as string;
+    const text = textOfLast(await say(id, 'crie o cadastro de usuários', 'smart'));
+    const branch = /branch `(vibeforge\/[^`]+)`/.exec(text)![1]!;
+
+    expect(text).toMatch(/\*\*Memória atualizada\*\* num commit à parte, na mesma branch: 2 anotações novas, 1 pedido seu do chat/);
+    const [memoryCommit, workCommit] = git('log', '--format=%h %s', '-2', branch).split('\n');
+    expect(memoryCommit).toMatch(/VibeForge: memória do projeto/);
+    const workSha = workCommit!.split(' ')[0]!;
+
+    const memory = git('show', `${branch}:.vibeforge/memoria.md`);
+    expect(memory).toContain('[fixo]');
+    expect(memory).toContain('o banco é SQLite');
+    expect(memory).toContain(`Rotas novas ficam em src/rota.ts. (arquivos: src/rota.ts; commit: ${workSha.slice(0, 7)})`);
+    expect(memory).toContain('Feito: cadastro de usuários.');
+    expect(git('show', `${branch}:CLAUDE.md`)).toContain('vibeforge:memoria:inicio');
+    expect(git('show', `${branch}:AGENTS.md`)).toContain('.vibeforge/memoria.md');
+
+    // A fila do chat foi gravada e esvaziou; a pasta do usuário não ganhou nada.
+    expect((await app.inject({ method: 'GET', url: '/api/memory', headers: auth })).json().pending).toEqual([]);
+    expect(existsSync(join(repo, '.vibeforge'))).toBe(false);
+    expect(existsSync(join(repo, 'CLAUDE.md'))).toBe(false);
+  });
+
+  it('o executor recebe as decisões ligadas aos arquivos do pedaço dele', async () => {
+    const plan = JSON.stringify({
+      pedacos: [
+        { titulo: 'Pagamento', instrucao: 'Ajuste o checkout', peso: 'media', escrever: ['src/pagamento.ts'] },
+        { titulo: 'Texto', instrucao: 'Ajuste o README', peso: 'leve', escrever: ['README.md'] },
+      ],
+    });
+    await team([`[[DIVIDIR]]${plan}`, 'Pronto.']);
+    mkdirSync(join(repo, '.vibeforge'));
+    writeFileSync(
+      join(repo, '.vibeforge', 'memoria.md'),
+      '## Decisões\n- O checkout usa centavos inteiros, nunca float. (arquivos: src/pagamento.ts)\n',
+    );
+    await useProject();
+    const prompts: string[] = [];
+    const capture = new MockLanguageModelV4({
+      doStream: async (call) => {
+        prompts.push(JSON.stringify(call.prompt));
+        return (
+          streamingModel([`${fence}ts arquivo=src/pagamento.ts\nx\n${fence}\n${fence}md arquivo=README.md\ny\n${fence}`]) as unknown as {
+            doStream: (c: unknown) => unknown;
+          }
+        ).doStream(call) as never;
+      },
+    });
+    models.groq = capture;
+    models.gemini = capture;
+    const id = (await newConversation()).id as string;
+    await say(id, 'ajuste o pagamento e o texto', 'smart');
+    const checkout = prompts.find((p) => p.includes('Ajuste o checkout'))!;
+    const readme = prompts.find((p) => p.includes('Ajuste o README'))!;
+    expect(checkout).toContain('centavos inteiros');
+    expect(readme).not.toContain('centavos inteiros');
+  });
+
+  it('salvar agora grava a fila numa branch só da memória', async () => {
+    await team();
+    await useProject();
+    const id = (await newConversation()).id as string;
+    await say(id, 'lembra que o deploy é na Vercel');
+    const res = await app.inject({ method: 'POST', url: '/api/memory/save', headers: auth, payload: {} });
+    const branch = res.json().branch as string;
+    expect(branch).toMatch(/^vibeforge\/.*memoria-do-projeto/);
+    expect(git('show', `${branch}:.vibeforge/memoria.md`)).toContain('o deploy é na Vercel');
+    expect(res.json().settings.project.memory.pending).toBe(0);
+    expect(existsSync(join(repo, '.vibeforge'))).toBe(false);
+  });
+
+  it('mede leituras, memória e "Gerar de novo"', async () => {
+    await team(['primeira', 'segunda']);
+    await useProject();
+    const id = (await newConversation()).id as string;
+    await say(id, 'lembra que a gente sempre usa pnpm');
+    await say(id, 'explique a arquitetura do projeto em detalhes', 'smart');
+    await app.inject({ method: 'POST', url: `/api/conversations/${id}/regenerate`, headers: auth, payload: { mode: 'smart' } });
+    const metrics = (await app.inject({ method: 'GET', url: '/api/metrics', headers: auth })).json();
+    expect(metrics.withMemory.responses).toBe(2);
+    // Read e Grep contam como leitura do projeto; Bash não.
+    expect(metrics.withMemory.avgProjectReads).toBe(2);
+    expect(metrics.withMemory.avgMemoryChars).toBeGreaterThan(0);
+    expect(metrics.withMemory.regenerateRate).toBe(0.5);
+  });
+});
