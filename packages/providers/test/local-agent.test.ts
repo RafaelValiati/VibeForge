@@ -166,3 +166,31 @@ describe('detecção', () => {
     }
   });
 });
+
+describe('instalação fora do PATH', () => {
+  it('encontra o programa no lugar padrão do instalador', async () => {
+    // Caso real do Windows: instalou em ~/.local/bin, mas a pasta não entrou no PATH.
+    const { homedir } = await import('node:os');
+    const { join } = await import('node:path');
+    const { mkdirSync, writeFileSync, chmodSync, rmSync: remove, existsSync: exists } = await import('node:fs');
+    const binDir = join(homedir(), '.local', 'bin');
+    const binPath = join(binDir, 'claude');
+    const existedBefore = exists(binPath);
+    if (existedBefore) return; // não mexe num Claude Code de verdade
+
+    const original = process.env.PATH;
+    mkdirSync(binDir, { recursive: true });
+    writeFileSync(binPath, '#!/bin/sh\necho "9.9.9 (Claude Code)"\n');
+    chmodSync(binPath, 0o755);
+    process.env.PATH = '/usr/bin:/bin'; // o programa não está aqui
+    try {
+      const resolved = await resolveBinary();
+      expect(resolved?.path).toBe(binPath);
+      const status = await detectLocalAgent();
+      expect(status.installed).toBe(true);
+    } finally {
+      process.env.PATH = original;
+      remove(binPath, { force: true });
+    }
+  });
+});
