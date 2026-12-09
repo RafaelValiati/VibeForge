@@ -480,11 +480,11 @@ function MemorySetting({
     };
   }, []);
 
-  const saveNow = async () => {
+  const run = async (action: () => ReturnType<typeof api.saveMemory>) => {
     setBusy(true);
     setNote(null);
     try {
-      const result = await api.saveMemory();
+      const result = await action();
       onSaved(result.settings);
       setNote({ kind: 'ok', text: result.message });
     } catch (e) {
@@ -527,11 +527,31 @@ function MemorySetting({
           <button
             type="button"
             disabled={busy}
-            onClick={() => void saveNow()}
+            onClick={() => void run(api.saveMemory)}
             className="shrink-0 rounded-xl border border-forge-500/50 px-4 py-2.5 text-sm text-forge-300 transition hover:bg-forge-500/10 disabled:opacity-50"
           >
             Salvar memória agora
           </button>
+        </div>
+      )}
+      {memory && memory.mapFolders > 0 && (
+        <div className="mt-3 flex flex-col gap-2 border-t border-ink-800 pt-3 sm:flex-row sm:items-center sm:justify-between">
+          <p className="text-sm text-ink-300">
+            Mapa do projeto: {memory.mapDescribed} de {memory.mapFolders} {memory.mapFolders === 1 ? 'pasta descrita' : 'pastas descritas'}.
+            <span className="block text-xs text-ink-400">
+              As funções de cada pasta são lidas do código na hora. A frase de cada pasta é escrita pelo Groq ou pelo Gemini.
+            </span>
+          </p>
+          {memory.mapDescribed < memory.mapFolders && (
+            <button
+              type="button"
+              disabled={busy}
+              onClick={() => void run(api.buildMap)}
+              className="shrink-0 rounded-xl border border-forge-500/50 px-4 py-2.5 text-sm text-forge-300 transition hover:bg-forge-500/10 disabled:opacity-50"
+            >
+              Montar mapa
+            </button>
+          )}
         </div>
       )}
       {note && (

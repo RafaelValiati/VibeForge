@@ -35,6 +35,15 @@ import {
   serializeMemory,
   trimMemory,
   withAgentBlock,
+  MAP_BUDGET,
+  buildMap,
+  folderOf,
+  mapDescriptions,
+  mapPrompt,
+  parseMapDescriptions,
+  selectMap,
+  withMapDescriptions,
+  type MapFolder,
   type CheckSummary,
   type Memory,
   type MemoryEntry,
@@ -105,6 +114,7 @@ import {
   readAtBase,
   readMemoryFile,
   staleNotes,
+  projectSymbols,
   snapshotWorkingTree,
   suggestCheckCommand,
   type ProjectInfo,
@@ -343,9 +353,14 @@ export async function buildApp(options: AppOptions): Promise<FastifyInstance> {
   }
 
   const countEntries = (memory: Memory) =>
-    Object.values(memory.sections)
-      .flat()
+    (['basico', 'padroes', 'decisoes', 'andamento'] as const)
+      .flatMap((s) => memory.sections[s])
       .filter((e) => e.text !== '(nada anotado ainda)').length;
+
+  /** O mapa do projeto como está agora: funções lidas do código, frases da memória. */
+  async function projectMap(root: string, memory: Memory): Promise<MapFolder[]> {
+    return buildMap(await projectSymbols(root), mapDescriptions(memory));
+  }
 
   /** O projeto ativo, conferido agora: a pasta pode ter mudado desde que foi escolhida. */
   async function activeProject(): Promise<{ path: string; info: ProjectInfo | { error: string } } | null> {
@@ -364,8 +379,16 @@ export async function buildApp(options: AppOptions): Promise<FastifyInstance> {
     }
     const memoryText = await readMemoryFile(info.root);
     const pending = await store.listPendingMemory(LOCAL_ACTOR, info.root);
+    const parsed = parseMemory(memoryText ?? '');
+    const map = await projectMap(info.root, parsed);
     return {
-      memory: { exists: memoryText !== null, entries: countEntries(parseMemory(memoryText ?? '')), pending: pending.length },
+      memory: {
+        exists: memoryText !== null,
+        entries: countEntries(parsed),
+        pending: pending.length,
+        mapFolders: map.length,
+        mapDescribed: map.filter((f) => f.description).length,
+      },
       path: info.root,
       name: info.name,
       branch: info.branch,
@@ -400,6 +423,34 @@ export async function buildApp(options: AppOptions): Promise<FastifyInstance> {
       return { ...result, settings: await settingsSnapshot() };
     } catch (error) {
       return reply.code(500).send({ error: `Não foi possível gravar a memória: ${error instanceof Error ? error.message : String(error)}` });
+    }
+  });
+
+  /**
+   * Monta o mapa: uma frase para cada pasta que ainda não tem, escrita por uma IA grátis,
+   * gravada numa branch só da memória.
+   */
+  app.post('/api/memory/map', async (_request, reply) => {
+    const plan = await currentPlan();
+    const team = plan ? await workersFor(plan) : [];
+    const writer = team.find((w) => !w.local) ?? team[0];
+    if (!writer) return reply.code(409).send({ error: 'Conecte o Groq ou o Gemini: são eles que escrevem o mapa, de graça.' });
+    try {
+      const result = await saveMemoryNow(async (memory, info) => {
+        const missing = (await projectMap(info.root, memory))
+          .filter((f) => !f.description)
+          .sort((a, b) => b.files - a.files)
+          .slice(0, 40);
+        if (missing.length === 0) return { memory, note: 'Todas as pastas já têm frase no mapa.' };
+        const { memory: next, added } = withMapDescriptions(memory, await describeFolders(writer, missing, new AbortController().signal));
+        return {
+          memory: next,
+          note: added > 0 ? `${added} ${added === 1 ? 'pasta descrita' : 'pastas descritas'} por ${writer.label}.` : `${writer.label} não conseguiu descrever as pastas agora.`,
+        };
+      });
+      return { ...result, settings: await settingsSnapshot() };
+    } catch (error) {
+      return reply.code(500).send({ error: `Não foi possível montar o mapa: ${error instanceof Error ? error.message : String(error)}` });
     }
   });
 
@@ -616,7 +667,10 @@ export async function buildApp(options: AppOptions): Promise<FastifyInstance> {
     const smartMemory = memoryCtx
       ? selectMemory(memoryCtx.memory, { query: args.question, budget: SMART_MEMORY_BUDGET, audience: 'smart', stale: memoryCtx.stale })
       : null;
-    const systemPrompt = smartMemory?.text ? `${SYSTEM_PROMPT}\n\n${smartMemory.text}` : SYSTEM_PROMPT;
+    // O mapa diz onde cada coisa mora: o Inteligente abre só o que precisa, em vez de explorar o projeto.
+    const mapText = workspace && memoryCtx ? selectMap(await projectMap(workspace.root, memoryCtx.memory), args.question, MAP_BUDGET) : '';
+    const context = [smartMemory?.text, mapText].filter(Boolean).join('\n\n');
+    const systemPrompt = context ? `${SYSTEM_PROMPT}\n\n${context}` : SYSTEM_PROMPT;
     let projectReads = 0;
     let pieceCount = 0;
     let piecePromptChars = 0;
@@ -803,7 +857,7 @@ export async function buildApp(options: AppOptions): Promise<FastifyInstance> {
       await store.recordMetrics(LOCAL_ACTOR, {
         messageId: message.id,
         tier: candidate.tier,
-        memoryChars: candidate.tier === 'fast' ? 0 : (smartMemory?.text.length ?? 0),
+        memoryChars: candidate.tier === 'fast' ? 0 : context.length,
         inputChars:
           (candidate.tier === 'fast' ? FAST_SYSTEM_PROMPT.length : systemPrompt.length) +
           sentTurns.reduce((sum, t) => sum + t.content.length, 0),
@@ -1167,6 +1221,17 @@ A sua pasta e a branch \`${project.branch}\` não foram alteradas. ${bring}${mem
         }
       }
 
+      // Pastas que a entrega tocou e que ainda não têm frase no mapa ganham uma, pela mesma IA grátis.
+      if (updater && !options.signal.aborted) {
+        const touched = new Set(options.facts.changed.map(folderOf));
+        const map = buildMap(await projectSymbols(options.bench.dir, { maxFiles: 3_000, maxBytes: 150_000, ttlMs: 0 }), mapDescriptions(memory));
+        const missing = map.filter((f) => touched.has(f.folder) && !f.description).slice(0, 12);
+        if (missing.length > 0) {
+          const described = await describeFolders(updater, missing, options.signal);
+          memory = withMapDescriptions(memory, described).memory;
+        }
+      }
+
       const changed = await writeMemory(options.bench, memory, options.memory.fileExists || inBranch !== '');
       if (!changed) return '';
       const sha = await options.bench.commitMore('VibeForge: memória do projeto');
@@ -1184,14 +1249,35 @@ A sua pasta e a branch \`${project.branch}\` não foram alteradas. ${bring}${mem
     }
   }
 
+  /** Uma IA grátis escreve uma frase para cada pasta. Falhou: nenhuma frase, e o mapa segue só com as funções. */
+  async function describeFolders(worker: Worker, folders: MapFolder[], signal: AbortSignal): Promise<Record<string, string>> {
+    const model = chooseModel({ provider: worker.provider, models: worker.models }, 'leve').model;
+    try {
+      const text = await askWorker(worker.provider, model, mapPrompt(folders), signal, { quick: true });
+      await store.recordUsage(LOCAL_ACTOR, { provider: worker.provider, model, tier: 'fast', outcome: 'answered' });
+      return parseMapDescriptions(text, folders.map((f) => f.folder));
+    } catch {
+      await store.recordUsage(LOCAL_ACTOR, { provider: worker.provider, model, tier: 'fast', outcome: 'failed' });
+      return {};
+    }
+  }
+
   /** Grava a memória agora, numa branch só dela, sem esperar uma entrega da equipe. */
-  async function saveMemoryNow(): Promise<{ branch: string | null; message: string }> {
+  async function saveMemoryNow(
+    transform?: (memory: Memory, project: ProjectInfo) => Promise<{ memory: Memory; note: string }>,
+  ): Promise<{ branch: string | null; message: string }> {
     const project = await activeProject();
     if (!project || 'error' in project.info) {
       return { branch: null, message: 'Escolha uma pasta de projeto acessível em Configurações → Projeto.' };
     }
     const info = project.info;
     const ctx = await loadMemory(info);
+    let note = '';
+    if (transform) {
+      const result = await transform(ctx.memory, info);
+      ctx.memory = result.memory;
+      note = result.note;
+    }
     const pending = await store.listPendingMemory(LOCAL_ACTOR, info.root);
     const snapshot = await snapshotWorkingTree(info.root, info.head, join(worktreesDir(), 'indices')).catch(() => null);
     const bench = await Workbench.open({
@@ -1201,11 +1287,14 @@ A sua pasta e a branch \`${project.branch}\` não foram alteradas. ${bring}${mem
       worktreesDir: worktreesDir(),
     });
     try {
-      if (!(await writeMemory(bench, ctx.memory, true))) return { branch: null, message: 'A memória já está gravada como está.' };
+      if (!(await writeMemory(bench, ctx.memory, true))) return { branch: null, message: note || 'A memória já está gravada como está.' };
       const done = await bench.commit('VibeForge: memória do projeto');
-      if (!done) return { branch: null, message: 'A memória já está gravada como está.' };
+      if (!done) return { branch: null, message: note || 'A memória já está gravada como está.' };
       await store.clearPendingMemory(LOCAL_ACTOR, pending.map((p) => p.id));
-      return { branch: done.branch, message: `Memória gravada na branch ${done.branch}. Faça o merge para ela entrar no projeto.` };
+      return {
+        branch: done.branch,
+        message: `${note ? `${note} ` : ''}Memória gravada na branch ${done.branch}. Faça o merge para ela entrar no projeto.`,
+      };
     } finally {
       await bench.close();
     }

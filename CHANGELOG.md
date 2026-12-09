@@ -1,5 +1,14 @@
 # Registro de mudanças
 
+## 0.13.0 — Mapa do projeto
+
+- **O Inteligente recebe um mapa das pastas:** o que mora em cada uma e as funções e classes que ela oferece. Assim ele sabe onde procurar e abre só os arquivos da tarefa, em vez de explorar o projeto a cada conversa.
+- **As funções são lidas do código, sem IA**, em dez linguagens, sempre atualizadas e sem custo. A leitura é reaproveitada enquanto a pasta não muda.
+- **Uma frase por pasta**, escrita por uma IA grátis, guardada na parte "Mapa" da memória. A sua correção nunca é trocada, e o mapa não empurra as outras anotações para fora do teto da memória.
+- **Pastas novas ganham frase a cada entrega;** "Montar mapa" descreve as que faltam de uma vez, numa branch só da memória.
+- As pastas do pedido vêm primeiro, até 3.500 caracteres por mensagem. O Rápido não recebe o mapa.
+- 339 testes automatizados.
+
 ## 0.12.0 — Memória do projeto
 
 - **`.vibeforge/memoria.md`**, em quatro partes: Básico, Padrões, Decisões e Andamento. Você lê e edita; o que você escreve vence.

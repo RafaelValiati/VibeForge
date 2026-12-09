@@ -1453,3 +1453,136 @@ describe('memória do projeto', () => {
     expect(metrics.withMemory.regenerateRate).toBe(0.5);
   });
 });
+
+describe('mapa do projeto', () => {
+  let repo: string;
+  const fence = '```';
+  const git = (...args: string[]) =>
+    execFileSync('git', args, { cwd: repo, encoding: 'utf8', env: { ...process.env, GIT_CONFIG_GLOBAL: '/dev/null' } }).trim();
+
+  beforeEach(() => {
+    repo = join(dir, 'app-mapa');
+    mkdirSync(join(repo, 'src', 'pagamentos'), { recursive: true });
+    mkdirSync(join(repo, 'src', 'auth'), { recursive: true });
+    git('init', '-q', '-b', 'main');
+    git('config', 'user.name', 'Rafael');
+    git('config', 'user.email', 'r@x');
+    writeFileSync(join(repo, 'src', 'pagamentos', 'stripe.ts'), 'export function cobrarCartao() {}\nexport function gerarPix() {}\n');
+    writeFileSync(join(repo, 'src', 'auth', 'sessao.ts'), 'export function criarSessao() {}\n');
+    git('add', '-A');
+    git('commit', '-q', '-m', 'inicio');
+  });
+
+  const responder = (answer: (prompt: string) => string, prompts: string[] = []) =>
+    new MockLanguageModelV4({
+      doStream: async (call) => {
+        const text = JSON.stringify(call.prompt);
+        prompts.push(text);
+        return (streamingModel([answer(text)]) as unknown as { doStream: (c: unknown) => unknown }).doStream(call) as never;
+      },
+    });
+
+  async function setup(answers: string[] = []) {
+    const calls: Array<{ system: string }> = [];
+    localAgent.stream = async function* (options) {
+      calls.push({ system: options.system });
+      yield answers[calls.length - 1] ?? 'ok';
+    };
+    for (const [id, model] of [
+      ['groq', 'llama-3.1-8b-instant'],
+      ['gemini', 'gemini-3.8-flash'],
+    ] as const) {
+      await app.inject({ method: 'PUT', url: `/api/providers/${id}`, headers: auth, payload: { enabled: true, model, apiKey: 'chave' } });
+    }
+    await app.inject({ method: 'PUT', url: '/api/providers/claude-code', headers: auth, payload: { enabled: true, model: 'sonnet' } });
+    await app.inject({ method: 'PUT', url: '/api/project', headers: auth, payload: { path: repo } });
+    return calls;
+  }
+
+  it('o Inteligente recebe o mapa, com a pasta do pedido primeiro e o que ela exporta', async () => {
+    const calls = await setup();
+    // Arquivo novo, ainda sem commit: o mapa lê a pasta como ela está.
+    writeFileSync(join(repo, 'src', 'pagamentos', 'boleto.ts'), 'export function emitirBoleto() {}\n');
+    const id = (await newConversation()).id as string;
+    await say(id, 'quero aceitar boleto nos pagamentos', 'smart');
+    const system = calls[0]!.system;
+    expect(system).toContain('MAPA DO PROJETO');
+    const lines = system.slice(system.indexOf('MAPA DO PROJETO')).split('\n');
+    expect(lines[1]).toMatch(/^- src\/pagamentos\/ \(2 arquivos\):.*emitirBoleto/);
+    expect(system).toContain('src/auth/');
+  });
+
+  it('o Rápido não recebe o mapa', async () => {
+    await setup();
+    const prompts: string[] = [];
+    models.groq = responder(() => 'oi!', prompts);
+    models.gemini = responder(() => 'oi!', prompts);
+    const id = (await newConversation()).id as string;
+    await say(id, 'oi', 'fast');
+    expect(prompts.join('')).not.toContain('MAPA DO PROJETO');
+  });
+
+  it('"Montar mapa" escreve uma frase por pasta numa branch só da memória', async () => {
+    await setup();
+    const prompts: string[] = [];
+    const json = JSON.stringify({
+      pastas: [
+        { pasta: 'src/pagamentos/', descricao: 'Cobrança por cartão e Pix.' },
+        { pasta: 'src/auth/', descricao: 'Sessão do usuário.' },
+      ],
+    });
+    models.groq = responder(() => json, prompts);
+    models.gemini = responder(() => json, prompts);
+
+    const res = await app.inject({ method: 'POST', url: '/api/memory/map', headers: auth, payload: {} });
+    expect(res.statusCode).toBe(200);
+    expect(res.json().message).toMatch(/2 pastas descritas/);
+    // A IA viu os arquivos e as funções de cada pasta.
+    expect(prompts[0]).toContain('cobrarCartao');
+    const memory = git('show', `${res.json().branch}:.vibeforge/memoria.md`);
+    expect(memory).toContain('## Mapa');
+    expect(memory).toContain('- src/pagamentos/: Cobrança por cartão e Pix.');
+    expect(existsSync(join(repo, '.vibeforge'))).toBe(false);
+  });
+
+  it('sem IA grátis conectada, explica quem escreve o mapa', async () => {
+    localAgent.stream = async function* () {
+      yield 'ok';
+    };
+    await app.inject({ method: 'PUT', url: '/api/providers/claude-code', headers: auth, payload: { enabled: true, model: 'sonnet' } });
+    await app.inject({ method: 'PUT', url: '/api/project', headers: auth, payload: { path: repo } });
+    const res = await app.inject({ method: 'POST', url: '/api/memory/map', headers: auth, payload: {} });
+    expect(res.statusCode).toBe(409);
+    expect(res.json().error).toMatch(/Groq ou o Gemini/);
+  });
+
+  it('a pasta nova de uma entrega ganha frase no mapa, no commit da memória', async () => {
+    const plan = JSON.stringify({
+      pedacos: [
+        { titulo: 'Boleto', instrucao: 'Crie o boleto', peso: 'media', escrever: ['src/boleto/emitir.ts'] },
+        { titulo: 'Doc', instrucao: 'Documente', peso: 'leve', escrever: ['docs/boleto.md'] },
+      ],
+    });
+    await setup([`[[DIVIDIR]]${plan}`, 'Pronto.']);
+    const files = `${fence}ts arquivo=src/boleto/emitir.ts\nexport function emitir() {}\n${fence}\n${fence}md arquivo=docs/boleto.md\n# Boleto\n${fence}`;
+    const answer = (prompt: string) => {
+      if (prompt.includes('Descreva cada pasta')) {
+        return JSON.stringify({ pastas: [{ pasta: 'src/boleto/', descricao: 'Emissão de boleto.' }, { pasta: 'docs/', descricao: 'Documentação.' }] });
+      }
+      if (prompt.includes('Você mantém a memória')) {
+        return JSON.stringify({ adicionar: [{ secao: 'andamento', texto: 'Feito: boleto.' }], remover: [] });
+      }
+      return files;
+    };
+    models.groq = responder(answer);
+    models.gemini = responder(answer);
+    const id = (await newConversation()).id as string;
+    const done = (await say(id, 'crie o boleto', 'smart')).find((e) => e.type === 'done') as { message: { content: string } };
+    const branch = /branch `(vibeforge\/[^`]+)`/.exec(done.message.content)![1]!;
+    const memory = git('show', `${branch}:.vibeforge/memoria.md`);
+    expect(memory).toContain('- src/boleto/: Emissão de boleto.');
+    expect(memory).toContain('Feito: boleto.');
+    // Pastas que a entrega não tocou não entram por esse caminho.
+    expect(memory).not.toContain('src/auth/:');
+  });
+});

@@ -6,6 +6,8 @@ import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import {
   Workbench,
   deliverToBranch,
+  forgetProjectSymbols,
+  projectSymbols,
   inspectProject,
   listProjectFiles,
   readAtBase,
@@ -385,5 +387,39 @@ describe('memória no projeto', () => {
     } finally {
       await bench.close();
     }
+  });
+});
+
+describe('projectSymbols', () => {
+  it('lê o que cada arquivo de código oferece e respeita o .gitignore', async () => {
+    writeFileSync(join(repo, 'src', 'app.ts'), 'export function iniciar() {}\nexport const porta = 3000;\n');
+    mkdirSync(join(repo, 'dist'));
+    writeFileSync(join(repo, 'dist', 'bundle.js'), 'export function gerado() {}');
+    writeFileSync(join(repo, '.gitignore'), 'dist/\n');
+    forgetProjectSymbols();
+    const files = await projectSymbols(repo);
+    expect(files.find((f) => f.path === 'src/app.ts')?.symbols).toEqual(['iniciar', 'porta']);
+    expect(files.find((f) => f.path === 'README.md')?.symbols).toEqual([]);
+    expect(files.some((f) => f.path.startsWith('dist/'))).toBe(false);
+  });
+
+  it('para de ler depois do limite, mas ainda lista os arquivos', async () => {
+    for (let i = 0; i < 5; i += 1) writeFileSync(join(repo, `m${i}.ts`), `export const v${i} = ${i};\n`);
+    forgetProjectSymbols();
+    const files = await projectSymbols(repo, { maxFiles: 2, maxBytes: 150_000, ttlMs: 0 });
+    expect(files.filter((f) => f.symbols.length > 0)).toHaveLength(2);
+    expect(files.filter((f) => /^m\d\.ts$/.test(f.path))).toHaveLength(5);
+  });
+});
+
+describe('projectSymbols reaproveita só enquanto nada muda', () => {
+  it('arquivo novo ou alterado aparece na hora', async () => {
+    forgetProjectSymbols();
+    const first = await projectSymbols(repo);
+    expect(first.find((f) => f.path === 'novo.ts')).toBeUndefined();
+    writeFileSync(join(repo, 'novo.ts'), 'export const a = 1;\n');
+    expect((await projectSymbols(repo)).find((f) => f.path === 'novo.ts')?.symbols).toEqual(['a']);
+    writeFileSync(join(repo, 'novo.ts'), 'export const a = 1;\nexport const b = 2;\n');
+    expect((await projectSymbols(repo)).find((f) => f.path === 'novo.ts')?.symbols).toEqual(['a', 'b']);
   });
 });

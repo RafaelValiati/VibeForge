@@ -60,6 +60,8 @@ export const api = {
   saveMemory: () =>
     request<{ branch: string | null; message: string; settings: SettingsSnapshot }>('/api/memory/save', { method: 'POST', body: '{}' }),
   getMetrics: () => request<MemoryMetrics>('/api/metrics'),
+  buildMap: () =>
+    request<{ branch: string | null; message: string; settings: SettingsSnapshot }>('/api/memory/map', { method: 'POST', body: '{}' }),
   /** Comando vazio desliga a verificação. */
   saveCheck: (command: string) =>
     request<SettingsSnapshot>('/api/project/check', { method: 'PUT', body: JSON.stringify({ command }) }),
