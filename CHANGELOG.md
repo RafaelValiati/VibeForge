@@ -1,5 +1,11 @@
 # Registro de mudanças
 
+## 0.6.1 — Encontra o Claude Code mesmo fora do PATH
+
+- O instalador do Claude Code no Windows nem sempre coloca a própria pasta no PATH, e aí o VibeForge dizia que o programa não estava instalado. Agora ele também procura nos lugares padrão de instalação (`~/.local/bin` e equivalentes).
+- A mensagem de "não encontrado" agora lembra de reabrir o VibeForge quando a instalação acabou de ser feita.
+- 139 testes automatizados.
+
 ## 0.6.0 — O Rápido agora responde na hora
 
 - **O nível Rápido pede ao provedor para não raciocinar.** Era a causa da demora: modelos como o Gemini 3.x pensam alguns segundos antes da primeira palavra. Agora o Rápido desliga isso (Gemini Flash e Lite, GPT mini e nano). Se o modelo não aceitar, ele responde mesmo assim, sem erro.

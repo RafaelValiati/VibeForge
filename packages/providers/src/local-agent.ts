@@ -1,6 +1,8 @@
 import { spawn, type ChildProcessWithoutNullStreams } from 'node:child_process';
 import { once } from 'node:events';
-import { platform } from 'node:os';
+import { existsSync } from 'node:fs';
+import { homedir, platform } from 'node:os';
+import { join } from 'node:path';
 import type { LocalAgentStatus } from '@vibeforge/shared';
 
 /**
@@ -38,26 +40,43 @@ export interface ResolvedBinary {
   useShell: boolean;
 }
 
-/** Procura o executável no PATH do usuário, sem depender de caminhos fixos de instalação. */
+/**
+ * Lugares onde o instalador oficial costuma deixar o programa.
+ * Serve para quando a instalação deu certo mas a pasta não entrou no PATH,
+ * que é o caso mais comum no Windows.
+ */
+function knownLocations(bin: string): string[] {
+  const home = homedir();
+  const windows = platform() === 'win32';
+  return windows
+    ? [join(home, '.local', 'bin', `${bin}.exe`), join(home, '.local', 'bin', `${bin}.cmd`), join(home, 'AppData', 'Local', 'Programs', bin, `${bin}.exe`)]
+    : [join(home, '.local', 'bin', bin), '/usr/local/bin/' + bin, '/opt/homebrew/bin/' + bin];
+}
+
+/** Procura o executável no PATH e, se não achar, nos lugares padrão de instalação. */
 export async function resolveBinary(bin = BIN): Promise<ResolvedBinary | null> {
   const windows = platform() === 'win32';
   const finder = windows ? 'where' : 'which';
+  const fromKnownLocation = (): ResolvedBinary | null => {
+    const found = knownLocations(bin).find((path) => existsSync(path));
+    return found ? { path: found, useShell: /\.(cmd|bat)$/i.test(found) } : null;
+  };
   try {
     const child = spawn(finder, [bin], { stdio: ['ignore', 'pipe', 'ignore'], shell: windows });
     let out = '';
     child.stdout.on('data', (c: Buffer) => (out += c.toString()));
     const [code] = (await once(child, 'close')) as [number | null];
-    if (code !== 0) return null;
+    if (code !== 0) return fromKnownLocation();
     const paths = out
       .split(/\r?\n/)
       .map((l) => l.trim())
       .filter(Boolean);
     // No Windows o `where` costuma listar o script sem extensão antes do .cmd; o .cmd é o que roda.
     const chosen = windows ? (paths.find((p) => /\.(cmd|bat|exe)$/i.test(p)) ?? paths[0]) : paths[0];
-    if (!chosen) return null;
+    if (!chosen) return fromKnownLocation();
     return { path: chosen, useShell: /\.(cmd|bat)$/i.test(chosen) };
   } catch {
-    return null;
+    return fromKnownLocation();
   }
 }
 
@@ -68,7 +87,8 @@ export async function detectLocalAgent(timeoutMs = 15_000): Promise<LocalAgentSt
     return {
       installed: false,
       version: null,
-      problem: 'O Claude Code não foi encontrado neste computador. Instale pelo site da Anthropic e abra o VibeForge de novo.',
+      problem:
+        'O Claude Code não foi encontrado. Se você acabou de instalar, feche o VibeForge e abra de novo. Se ainda não instalou, veja os passos abaixo.',
     };
   }
   try {

@@ -135,3 +135,36 @@ describe('falha no teste rápido', () => {
     expect(team.notes.join(' ')).toMatch(/ficou de fora/);
   });
 });
+
+describe('reservas e velocidade do Groq', () => {
+  const withLatency = (m: TeamMember, latencyMs: number): TeamMember => ({
+    ...m,
+    health: { model: m.model, ok: true, fatal: false, latencyMs, error: null, checkedAt: 0 },
+  });
+
+  it('no Groq a infraestrutura conta mais que o tamanho do modelo', () => {
+    expect(profileFor('groq', 'llama-3.3-70b-versatile').speed).toBe(5);
+  });
+
+  it('empate na nota é desempatado pelo tempo medido de verdade', () => {
+    const team = assembleTeam([
+      withLatency({ ...member('claude-code', 'sonnet', false), localAgent: true }, 50),
+      withLatency(member('groq', 'llama-3.1-8b-instant', false), 220),
+      withLatency(member('gemini', 'gemini-3.8-flash', false), 1400),
+    ]);
+    // O Groq respondeu bem mais rápido: é ele quem atende as mensagens simples.
+    expect(team.routing).toMatchObject({ fast: 'groq', smart: 'claude-code' });
+    expect(team.notes.join(' ')).toMatch(/gemini fica de reserva/);
+  });
+
+  it('diz quem ficou de reserva, em vez de a IA parecer ignorada', () => {
+    const team = assembleTeam([
+      member('groq', 'llama-3.1-8b-instant', false),
+      member('gemini', 'gemini-3.8-flash', false),
+      { ...member('claude-code', 'sonnet', false), localAgent: true },
+    ]);
+    expect(team.routing.smart).toBe('claude-code');
+    const reserva = team.notes.find((n) => n.includes('de reserva'));
+    expect(reserva).toBeTruthy();
+  });
+});
