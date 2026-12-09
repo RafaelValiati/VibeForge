@@ -5,8 +5,13 @@ import {
   type Attachment,
   type Conversation,
   type FolderListing,
+  type CreateProjectInput,
   type MemoryMetrics,
   type MemoryView,
+  type Operation,
+  type OperationDiff,
+  type Project,
+  type ProjectOverview,
   type ProviderId,
   type ModelCatalog,
   type ProviderSettingsInput,
@@ -44,33 +49,68 @@ async function request<T>(path: string, init: RequestInit = {}): Promise<T> {
   return res.json() as Promise<T>;
 }
 
+const post = <T>(path: string, body: unknown = {}) => request<T>(path, { method: 'POST', body: JSON.stringify(body) });
+const project = (id: string, suffix = '') => `/api/projects/${encodeURIComponent(id)}${suffix}`;
+
+/** Resultado de aplicar, desfazer ou descartar: a operação como ficou e a tela do projeto atualizada. */
+export interface OperationResult {
+  operation: Operation;
+  overview: ProjectOverview;
+}
+
 export const api = {
   listConversations: () => request<Conversation[]>('/api/conversations'),
-  createConversation: () => request<Conversation>('/api/conversations', { method: 'POST', body: '{}' }),
+  createConversation: (projectId: string | null) => post<Conversation>('/api/conversations', projectId ? { projectId } : {}),
+  moveConversation: (id: string, projectId: string | null) =>
+    request<Conversation>(`/api/conversations/${encodeURIComponent(id)}`, { method: 'PATCH', body: JSON.stringify({ projectId }) }),
   listMessages: (id: string) => request<ChatMessage[]>(`/api/conversations/${encodeURIComponent(id)}/messages`),
   getSettings: () => request<SettingsSnapshot>('/api/settings'),
   saveProvider: (id: ProviderId, input: ProviderSettingsInput) =>
     request<SettingsSnapshot>(`/api/providers/${id}`, { method: 'PUT', body: JSON.stringify(input) }),
   saveRouting: (routing: Pick<RoutingSettings, 'fast' | 'smart' | 'frontend' | 'workers'>) =>
     request<SettingsSnapshot>('/api/routing', { method: 'PUT', body: JSON.stringify(routing) }),
-  checkProvider: (id: ProviderId) => request<SettingsSnapshot>(`/api/providers/${id}/check`, { method: 'POST', body: '{}' }),
-  listModels: (id: ProviderId, apiKey?: string) =>
-    request<ModelCatalog>(`/api/providers/${id}/models`, { method: 'POST', body: JSON.stringify(apiKey ? { apiKey } : {}) }),
-  autoTeam: () => request<SettingsSnapshot>('/api/team/auto', { method: 'POST', body: '{}' }),
-  /** Caminho vazio desliga o projeto. */
+  checkProvider: (id: ProviderId) => post<SettingsSnapshot>(`/api/providers/${id}/check`),
+  listModels: (id: ProviderId, apiKey?: string) => post<ModelCatalog>(`/api/providers/${id}/models`, apiKey ? { apiKey } : {}),
+  autoTeam: () => post<SettingsSnapshot>('/api/team/auto'),
   listFolders: (path?: string) =>
     request<FolderListing>(`/api/folders${path ? `?path=${encodeURIComponent(path)}` : ''}`),
-  initRepo: (path: string) =>
-    request<{ root: string; files: number; gitignoreCreated: boolean; warning: string | null; settings: SettingsSnapshot }>(
-      '/api/project/init',
-      { method: 'POST', body: JSON.stringify({ path }) },
-    ),
-  saveProject: (path: string) => request<SettingsSnapshot>('/api/project', { method: 'PUT', body: JSON.stringify({ path }) }),
-  getMemory: () => request<MemoryView>('/api/memory'),
-  saveMemory: () =>
-    request<{ branch: string | null; message: string; settings: SettingsSnapshot }>('/api/memory/save', { method: 'POST', body: '{}' }),
-  getMetrics: () => request<MemoryMetrics>('/api/metrics'),
   teamLive: () => request<TeamLive>('/api/team/live'),
+
+  // ---------- Projetos ----------
+
+  listProjects: () => request<Project[]>('/api/projects'),
+  createProject: (input: CreateProjectInput) => post<Project>('/api/projects', input),
+  getProject: (id: string) => request<ProjectOverview>(project(id)),
+  updateProject: (id: string, patch: { name?: string; checkCommand?: string }) =>
+    request<ProjectOverview>(project(id), { method: 'PATCH', body: JSON.stringify(patch) }),
+  deleteProject: (id: string) => request<{ ok: true }>(project(id), { method: 'DELETE' }),
+  openFolder: (id: string) => post<{ ok: true }>(project(id, '/open-folder')),
+  startImport: (name: string) => post<{ id: string }>('/api/projects/import', { name }),
+  /** Um arquivo da pasta arrastada, como bytes crus. */
+  importFile: async (importId: string, path: string, file: Blob): Promise<{ ok: boolean; skipped?: boolean; error?: string }> => {
+    const res = await fetch(`/api/projects/import/${encodeURIComponent(importId)}?path=${encodeURIComponent(path)}`, {
+      method: 'PUT',
+      headers: { [TOKEN_HEADER]: token, 'Content-Type': 'application/octet-stream' },
+      body: file,
+    });
+    const body = (await res.json().catch(() => ({}))) as { ok?: boolean; skipped?: boolean; error?: string };
+    if (res.status === 404 || res.status === 413) throw new ApiError(body.error ?? 'A cópia parou.', res.status);
+    return { ok: Boolean(body.ok), skipped: body.skipped, error: body.error };
+  },
+  finishImport: (importId: string) =>
+    post<{ project: Project; files: number; skipped: number; refused: string[] }>(`/api/projects/import/${encodeURIComponent(importId)}/finish`),
+  getMemory: (id: string) => request<MemoryView>(project(id, '/memory')),
+  saveMemory: (id: string) => post<{ branch: string | null; message: string; overview: ProjectOverview }>(project(id, '/memory/save')),
+  buildMap: (id: string) => post<{ branch: string | null; message: string; overview: ProjectOverview }>(project(id, '/memory/map')),
+  getMetrics: (id: string) => request<MemoryMetrics>(project(id, '/metrics')),
+  listOperations: (id: string) => request<Operation[]>(project(id, '/operations')),
+  operationDiff: (id: string, op: string) => request<OperationDiff>(project(id, `/operations/${encodeURIComponent(op)}/diff`)),
+  applyOperation: (id: string, op: string) => post<OperationResult>(project(id, `/operations/${encodeURIComponent(op)}/apply`)),
+  undoOperation: (id: string, op: string) => post<OperationResult>(project(id, `/operations/${encodeURIComponent(op)}/undo`)),
+  discardOperation: (id: string, op: string) => post<OperationResult>(project(id, `/operations/${encodeURIComponent(op)}/discard`)),
+
+  // ---------- Anexos ----------
+
   /** Envia o arquivo como bytes crus: sem base64 inchando a memória. */
   upload: async (file: File): Promise<Attachment> => {
     const res = await fetch(`/api/uploads?name=${encodeURIComponent(file.name)}`, {
@@ -90,11 +130,6 @@ export const api = {
     if (!res.ok) throw new ApiError('Não foi possível abrir o anexo.', res.status);
     return URL.createObjectURL(await res.blob());
   },
-  buildMap: () =>
-    request<{ branch: string | null; message: string; settings: SettingsSnapshot }>('/api/memory/map', { method: 'POST', body: '{}' }),
-  /** Comando vazio desliga a verificação. */
-  saveCheck: (command: string) =>
-    request<SettingsSnapshot>('/api/project/check', { method: 'PUT', body: JSON.stringify({ command }) }),
 };
 
 export type ChatRequest =

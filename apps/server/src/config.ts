@@ -17,6 +17,8 @@ export interface ServerConfig {
   worktreesDir: string;
   /** Arquivos e imagens que o usuário anexa no chat. */
   uploadsDir: string;
+  /** Projetos que o próprio forge cria (do zero, cópia arrastada, GitHub): à vista, na pasta pessoal. */
+  projectsDir: string;
 }
 
 export function loadConfig(env: NodeJS.ProcessEnv = process.env): ServerConfig {
@@ -34,6 +36,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): ServerConfig {
     agentCwd: join(home, 'agente'),
     worktreesDir: join(home, 'worktrees'),
     uploadsDir: join(home, 'anexos'),
+    projectsDir: resolve(env.VIBEFORGE_PROJECTS?.trim() || join(homedir(), 'VibeForge')),
     webDist: resolve(here, '..', '..', 'web', 'dist'),
   };
 }

@@ -209,6 +209,8 @@ export interface ChatMessage {
 export interface Conversation {
   id: string;
   title: string;
+  /** Null: conversa solta, sem projeto. */
+  projectId: string | null;
   createdAt: number;
   updatedAt: number;
 }
@@ -298,13 +300,7 @@ export interface MemoryMetrics {
   withoutMemory: MetricsGroup;
 }
 
-export const projectCheckSchema = z.object({
-  /** Vazio desliga a verificação. */
-  command: z.string().trim().max(500),
-});
-
 export const foldersSchema = z.object({ path: z.string().trim().max(1000).optional() });
-export const initRepoSchema = z.object({ path: z.string().trim().min(1).max(1000), gitignore: z.boolean().default(true) });
 
 export interface FolderEntry {
   name: string;
@@ -323,23 +319,111 @@ export interface FolderListing {
   isRepo: boolean;
 }
 
-export const projectSchema = z.object({
-  /** Vazio desliga o projeto. */
-  path: z.string().trim().max(1000),
-});
-
 export interface SettingsSnapshot {
   providers: ProviderStatus[];
   routing: RoutingSettings;
   /** Explicação, em linguagem simples, de como o time foi montado. */
   teamNotes: string[];
-  /** Null quando nenhuma pasta foi escolhida: a equipe responde no chat, sem mexer em arquivos. */
-  project: ProjectStatus | null;
 }
 
 export const createConversationSchema = z.object({
   title: z.string().trim().max(120).optional(),
+  /** Em que projeto a sessão nasce. Sem: conversa solta. */
+  projectId: z.string().uuid().nullable().optional(),
 });
+
+/** Leva a sessão para outro projeto (ou tira de todos, com null). */
+export const moveConversationSchema = z.object({ projectId: z.string().uuid().nullable() });
+
+// ---------- Projetos ----------
+
+export const PROJECT_ORIGINS = ['pasta', 'copia', 'github', 'novo'] as const;
+export type ProjectOrigin = (typeof PROJECT_ORIGINS)[number];
+
+/** Um projeto do VibeForge: pasta com git, sessões, memória, verificação e histórico. */
+export interface Project {
+  id: string;
+  name: string;
+  path: string;
+  origin: ProjectOrigin;
+  checkCommand: string | null;
+  createdAt: number;
+  openedAt: number;
+  /** Entregas da equipe esperando você aplicar ou descartar. */
+  waiting: number;
+  sessions: number;
+}
+
+/** A tela do projeto: o cadastro e como a pasta está agora. */
+export interface ProjectOverview {
+  project: Project;
+  status: ProjectStatus;
+}
+
+const projectName = z.string().trim().min(1).max(80);
+
+/** Os jeitos de pôr um projeto no forge (a cópia arrastada tem rotas próprias, porque chega em partes). */
+export const createProjectSchema = z.discriminatedUnion('kind', [
+  z.object({
+    kind: z.literal('pasta'),
+    path: z.string().trim().min(1).max(1000),
+    /** A pasta ainda não tem git: cria antes de usar. */
+    init: z.boolean().default(false),
+  }),
+  z.object({ kind: z.literal('github'), url: z.string().trim().min(1).max(500), name: projectName.optional() }),
+  z.object({ kind: z.literal('novo'), name: projectName }),
+]);
+export type CreateProjectInput = z.input<typeof createProjectSchema>;
+
+export const importStartSchema = z.object({ name: projectName });
+
+export const updateProjectSchema = z.object({
+  name: projectName.optional(),
+  /** Vazio desliga a verificação. */
+  checkCommand: z.string().trim().max(500).optional(),
+});
+
+export const OPERATION_KINDS = ['entrega', 'memoria', 'antiga'] as const;
+export const OPERATION_STATUSES = ['aguardando', 'aplicada', 'desfeita', 'descartada'] as const;
+export type OperationKind = (typeof OPERATION_KINDS)[number];
+export type OperationStatus = (typeof OPERATION_STATUSES)[number];
+
+/** Um item do histórico do projeto: uma entrega numa branch e o que aconteceu com ela. */
+export interface Operation {
+  id: string;
+  projectId: string;
+  conversationId: string | null;
+  kind: OperationKind;
+  title: string;
+  branch: string | null;
+  files: number;
+  check: 'passou' | 'falhou' | null;
+  status: OperationStatus;
+  /** Branch do usuário em que foi aplicada. */
+  target: string | null;
+  note: string | null;
+  createdAt: number;
+  updatedAt: number;
+}
+
+export interface DiffFile {
+  path: string;
+  status: 'novo' | 'alterado' | 'apagado' | 'renomeado';
+  added: number;
+  removed: number;
+  binary: boolean;
+  /** O trecho do diff deste arquivo, cortado quando é grande demais. */
+  patch: string;
+  truncated: boolean;
+}
+
+/** O que a entrega muda no projeto. */
+export interface OperationDiff {
+  files: DiffFile[];
+  /** Mais arquivos do que cabem na tela: os primeiros vêm, o total diz quantos são. */
+  totalFiles: number;
+  truncated: boolean;
+}
 
 export const sendMessageSchema = z.object({
   /** Com anexo, a mensagem pode vir sem texto: o arquivo já diz do que se trata. */

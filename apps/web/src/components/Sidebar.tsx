@@ -1,32 +1,75 @@
-import { Brain, Hammer, MessageSquare, Palette, Settings, X, Zap } from 'lucide-react';
-import { PROVIDER_INFO, type Conversation, type SettingsSnapshot } from '@vibeforge/shared';
+import { Brain, ChevronRight, FolderGit2, FolderPlus, MessageSquare, Palette, Plus, Settings, X, Zap } from 'lucide-react';
+import { useEffect, useState } from 'react';
+import { PROVIDER_INFO, type Conversation, type Project, type SettingsSnapshot } from '@vibeforge/shared';
 import { Logo, Wordmark } from './Logo';
 
 interface Props {
+  projects: Project[];
   conversations: Conversation[];
   currentId: string | null;
+  /** Projeto da tela aberta: a tela do projeto ou a sessão (nova ou existente) dentro dele. */
+  activeProjectId: string | null;
+  /** A tela do projeto está aberta (e não uma sessão). */
+  projectPageOpen: boolean;
   settings: SettingsSnapshot;
   open: boolean;
   onClose: () => void;
   onSelect: (id: string) => void;
-  onNew: () => void;
+  onOpenProject: (id: string) => void;
+  onNewSession: (projectId: string | null) => void;
+  onNewProject: () => void;
   onOpenSettings: () => void;
 }
 
+/** Sessões mostradas por projeto na barra; o resto fica na tela do projeto. */
+const SHOWN = 6;
+
 export function Sidebar(props: Props) {
-  const { conversations, currentId, settings, open } = props;
+  const { projects, conversations, currentId, activeProjectId, settings, open } = props;
   const { fast, smart, frontend } = settings.routing;
   const connected = Boolean(fast || smart || frontend);
+  const [expanded, setExpanded] = useState<Set<string>>(() => new Set(activeProjectId ? [activeProjectId] : []));
+  const loose = conversations.filter((c) => !c.projectId || !projects.some((p) => p.id === c.projectId));
+
+  // O projeto em que a pessoa está fica aberto na barra.
+  useEffect(() => {
+    if (activeProjectId) setExpanded((set) => (set.has(activeProjectId) ? set : new Set(set).add(activeProjectId)));
+  }, [activeProjectId]);
+
+  const toggle = (id: string) =>
+    setExpanded((set) => {
+      const next = new Set(set);
+      if (next.has(id)) next.delete(id);
+      else next.add(id);
+      return next;
+    });
+
+  const session = (c: Conversation) => {
+    const selected = c.id === currentId;
+    return (
+      <li key={c.id}>
+        <button
+          onClick={() => props.onSelect(c.id)}
+          aria-current={selected ? 'page' : undefined}
+          className={`flex w-full items-center gap-2.5 rounded-lg px-2.5 py-1.5 text-left text-sm transition ${
+            selected ? 'bg-ink-800 text-ink-100' : 'text-ink-300 hover:bg-ink-850 hover:text-ink-100'
+          }`}
+        >
+          <MessageSquare size={14} className={`shrink-0 ${selected ? 'text-forge-400' : 'text-ink-600'}`} aria-hidden="true" />
+          <span className="truncate">{c.title}</span>
+        </button>
+      </li>
+    );
+  };
+
   return (
     <>
-      {open && (
-        <div className="fixed inset-0 z-30 bg-black/60 md:hidden" onClick={props.onClose} aria-hidden="true" />
-      )}
+      {open && <div className="fixed inset-0 z-30 bg-black/60 md:hidden" onClick={props.onClose} aria-hidden="true" />}
       <aside
         className={`fixed inset-y-0 left-0 z-40 flex w-72 flex-col border-r border-ink-800 bg-ink-900 transition-transform md:static md:translate-x-0 ${
           open ? 'translate-x-0' : '-translate-x-full'
         }`}
-        aria-label="Conversas"
+        aria-label="Projetos e conversas"
       >
         <div className="flex items-center gap-3 px-5 pt-5 pb-4">
           <Logo />
@@ -42,37 +85,116 @@ export function Sidebar(props: Props) {
 
         <div className="px-3">
           <button
-            onClick={props.onNew}
+            onClick={props.onNewProject}
             className="flex w-full items-center gap-2 rounded-xl border border-ink-700 bg-ink-850 px-3.5 py-2.5 text-sm font-medium text-ink-100 transition hover:border-forge-500/60 hover:bg-ink-800"
           >
-            <Hammer size={15} className="text-forge-500" />
-            Nova conversa
+            <FolderPlus size={15} className="text-forge-500" />
+            Novo projeto
           </button>
         </div>
 
         <nav className="mt-4 flex-1 overflow-y-auto px-3 pb-3">
-          {conversations.length > 0 && (
-            <p className="font-display px-2 pb-2 text-[13px] text-ink-400">Suas conversas</p>
+          <p className="font-display px-2 pb-1.5 text-[13px] text-ink-400">Projetos</p>
+          {projects.length === 0 && (
+            <p className="px-2 pb-3 text-xs leading-relaxed text-ink-400">
+              Nenhum projeto ainda. Num projeto, o Claude lê o código e a equipe entrega o trabalho em branches.
+            </p>
           )}
           <ul className="space-y-0.5">
-            {conversations.map((c) => {
-              const selected = c.id === currentId;
+            {projects.map((p) => {
+              const isOpen = expanded.has(p.id);
+              const sessions = conversations.filter((c) => c.projectId === p.id);
+              const pageSelected = props.projectPageOpen && activeProjectId === p.id;
               return (
-                <li key={c.id}>
-                  <button
-                    onClick={() => props.onSelect(c.id)}
-                    aria-current={selected ? 'page' : undefined}
-                    className={`flex w-full items-center gap-2.5 rounded-lg px-2.5 py-2 text-left text-sm transition ${
-                      selected ? 'bg-ink-800 text-ink-100' : 'text-ink-300 hover:bg-ink-850 hover:text-ink-100'
-                    }`}
+                <li key={p.id}>
+                  <div
+                    className={`group flex items-center rounded-lg transition ${pageSelected ? 'bg-ink-800' : 'hover:bg-ink-850'}`}
                   >
-                    <MessageSquare size={15} className={selected ? 'text-forge-400' : 'text-ink-600'} />
-                    <span className="truncate">{c.title}</span>
-                  </button>
+                    <button
+                      onClick={() => toggle(p.id)}
+                      aria-expanded={isOpen}
+                      aria-label={isOpen ? `Recolher ${p.name}` : `Mostrar sessões de ${p.name}`}
+                      className="rounded-lg p-1.5 text-ink-600 transition hover:text-ink-300"
+                    >
+                      <ChevronRight size={14} className={`transition ${isOpen ? 'rotate-90' : ''}`} />
+                    </button>
+                    <button
+                      onClick={() => props.onOpenProject(p.id)}
+                      aria-current={pageSelected ? 'page' : undefined}
+                      className="flex min-w-0 flex-1 items-center gap-2 py-1.5 pr-1 text-left text-sm"
+                    >
+                      <FolderGit2
+                        size={15}
+                        className={`shrink-0 ${activeProjectId === p.id ? 'text-forge-400' : 'text-ink-400'}`}
+                        aria-hidden="true"
+                      />
+                      <span className={`truncate ${activeProjectId === p.id ? 'text-ink-100' : 'text-ink-300 group-hover:text-ink-100'}`}>
+                        {p.name}
+                      </span>
+                      {p.waiting > 0 && (
+                        <span
+                          className="ml-auto shrink-0 rounded-full bg-forge-500/15 px-1.5 text-[11px] font-medium text-forge-300"
+                          title={`${p.waiting} ${p.waiting === 1 ? 'entrega esperando' : 'entregas esperando'} você`}
+                        >
+                          {p.waiting}
+                        </span>
+                      )}
+                    </button>
+                    <button
+                      onClick={() => props.onNewSession(p.id)}
+                      aria-label={`Nova sessão em ${p.name}`}
+                      title="Nova sessão"
+                      className="rounded-lg p-1.5 text-ink-600 transition hover:text-forge-400 md:opacity-0 md:group-hover:opacity-100 md:focus-visible:opacity-100"
+                    >
+                      <Plus size={15} />
+                    </button>
+                  </div>
+                  {isOpen && (
+                    <ul className="mt-0.5 mb-1.5 ml-[18px] space-y-0.5 border-l border-ink-800 pl-2">
+                      {sessions.length === 0 && (
+                        <li>
+                          <button
+                            onClick={() => props.onNewSession(p.id)}
+                            className="w-full rounded-lg px-2.5 py-1.5 text-left text-xs text-ink-400 transition hover:bg-ink-850 hover:text-ink-100"
+                          >
+                            Começar a primeira sessão
+                          </button>
+                        </li>
+                      )}
+                      {sessions.slice(0, SHOWN).map(session)}
+                      {sessions.length > SHOWN && (
+                        <li>
+                          <button
+                            onClick={() => props.onOpenProject(p.id)}
+                            className="w-full rounded-lg px-2.5 py-1 text-left text-xs text-ink-400 transition hover:text-ink-100"
+                          >
+                            Ver todas as {sessions.length} sessões
+                          </button>
+                        </li>
+                      )}
+                    </ul>
+                  )}
                 </li>
               );
             })}
           </ul>
+
+          <div className="mt-5 flex items-center justify-between px-2 pb-1.5">
+            <p className="font-display text-[13px] text-ink-400">Conversas soltas</p>
+            <button
+              onClick={() => props.onNewSession(null)}
+              aria-label="Nova conversa solta"
+              title="Nova conversa, sem projeto"
+              className="rounded-lg p-1 text-ink-600 transition hover:text-forge-400"
+            >
+              <Plus size={15} />
+            </button>
+          </div>
+          {loose.length === 0 ? (
+            <p className="px-2 text-xs text-ink-400">Para perguntas que não são de nenhum projeto.</p>
+          ) : (
+            <ul className="space-y-0.5">{loose.map(session)}</ul>
+          )}
         </nav>
 
         <div className="border-t border-ink-800 p-3">

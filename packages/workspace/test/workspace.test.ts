@@ -5,6 +5,18 @@ import { dirname, join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import {
   Workbench,
+  applyDelivery,
+  cloneProject,
+  createEmptyProject,
+  deliveryDiff,
+  discardBranch,
+  finishImport,
+  folderSlug,
+  forgeBranches,
+  parseCloneUrl,
+  receiveImportFile,
+  startImport,
+  undoDelivery,
   deliverToBranch,
   forgetProjectSymbols,
   projectSymbols,
@@ -527,5 +539,177 @@ describe('initRepo', () => {
 
   it('pasta que não existe', async () => {
     expect(await initRepo(join(dir, 'fantasma'))).toMatchObject({ error: expect.stringMatching(/não existe/) });
+  });
+});
+
+describe('projetos criados pelo forge', () => {
+  let previousConfig: string | undefined;
+  beforeEach(() => {
+    // Sem identidade no git: o forge assina o primeiro commit como VibeForge.
+    previousConfig = process.env.GIT_CONFIG_GLOBAL;
+    const config = join(dir, 'vazio.gitconfig');
+    writeFileSync(config, '');
+    process.env.GIT_CONFIG_GLOBAL = config;
+  });
+  afterEach(() => {
+    if (previousConfig === undefined) delete process.env.GIT_CONFIG_GLOBAL;
+    else process.env.GIT_CONFIG_GLOBAL = previousConfig;
+  });
+
+  it('nome de pasta sem acento nem símbolo', () => {
+    expect(folderSlug('Meu App Ótimo!')).toBe('meu-app-otimo');
+    expect(folderSlug('../../etc')).toBe('etc');
+    expect(folderSlug('???')).toBe('projeto');
+  });
+
+  it('do zero: pasta nova, README e primeiro commit, sem repetir nome', async () => {
+    const home = join(dir, 'VibeForge');
+    const a = (await createEmptyProject(home, 'Loja da Rafa')) as { root: string };
+    const b = (await createEmptyProject(home, 'Loja da Rafa')) as { root: string };
+    expect(a.root.endsWith('loja-da-rafa')).toBe(true);
+    expect(b.root.endsWith('loja-da-rafa-2')).toBe(true);
+    expect(readFileSync(join(a.root, 'README.md'), 'utf8')).toContain('# Loja da Rafa');
+    expect(sh(a.root, 'log', '--format=%an|%s', '-1')).toBe('VibeForge|Primeiro commit');
+    expect(await inspectProject(a.root)).toMatchObject({ branch: 'main' });
+  });
+
+  it('endereço do clone: só https, sem senha no link, e atalho usuario/projeto', () => {
+    expect(parseCloneUrl('https://github.com/rafa/loja.git')).toEqual({ url: 'https://github.com/rafa/loja.git', name: 'loja' });
+    expect(parseCloneUrl('rafa/loja')).toEqual({ url: 'https://github.com/rafa/loja.git', name: 'loja' });
+    expect(parseCloneUrl('ext::sh -c touch% /tmp/pwned')).toMatchObject({ error: expect.any(String) });
+    expect(parseCloneUrl('file:///etc')).toMatchObject({ error: expect.stringMatching(/https/) });
+    expect(parseCloneUrl('ssh://git@github.com/rafa/loja.git')).toMatchObject({ error: expect.stringMatching(/https/) });
+    expect(parseCloneUrl('https://token123@github.com/rafa/loja.git')).toMatchObject({ error: expect.stringMatching(/token/) });
+  });
+
+  it('clona para uma pasta nova (de uma pasta local, só no teste)', async () => {
+    const result = (await cloneProject(`file://${repo}`, join(dir, 'VibeForge'), undefined, ['file'])) as { root: string; name: string };
+    expect(result.name).toBe('meu-app');
+    expect(readFileSync(join(result.root, 'src', 'app.ts'), 'utf8')).toContain('app = 1');
+    // O padrão continua sendo só https.
+    expect(await cloneProject(`file://${repo}`, join(dir, 'VibeForge'))).toMatchObject({ error: expect.stringMatching(/https/) });
+  });
+
+  it('repositório vazio chega com um primeiro commit, para a equipe ter de onde partir', async () => {
+    const empty = join(dir, 'vazio.git');
+    sh(dir, 'init', '-q', '--bare', empty);
+    const result = (await cloneProject(`file://${empty}`, join(dir, 'VibeForge'), 'Vazio', ['file'])) as { root: string };
+    expect(await inspectProject(result.root)).toMatchObject({ name: 'vazio' });
+  });
+
+  it('cópia arrastada: grava os arquivos, pula dependências, recusa caminho perigoso e vira repositório', async () => {
+    const home = join(dir, 'VibeForge');
+    const session = await startImport(home);
+    const bytes = (text: string) => new TextEncoder().encode(text);
+    expect(await receiveImportFile(session.dir, 'src/main.cpp', bytes('int main(){}'))).toEqual({ path: 'src/main.cpp' });
+    expect(await receiveImportFile(session.dir, 'mod.sln', bytes('sln'))).toEqual({ path: 'mod.sln' });
+    expect(await receiveImportFile(session.dir, 'node_modules/x/index.js', bytes('x'))).toEqual({ skipped: 'node_modules/x/index.js' });
+    expect(await receiveImportFile(session.dir, '../fora.txt', bytes('x'))).toMatchObject({ error: expect.any(String) });
+    expect(await receiveImportFile(session.dir, '.git/hooks/pre-commit', bytes('x'))).toMatchObject({ error: expect.any(String) });
+    const done = (await finishImport(session.dir, home, 'Regional Progression')) as { root: string };
+    expect(done.root.endsWith('regional-progression')).toBe(true);
+    expect(sh(done.root, 'ls-tree', '-r', '--name-only', 'HEAD').split('\n').sort()).toEqual(['.gitignore', 'mod.sln', 'src/main.cpp']);
+    expect(existsSync(session.dir)).toBe(false);
+    expect(existsSync(join(dir, 'fora.txt'))).toBe(false);
+  });
+
+  it('cópia sem nenhum arquivo é recusada', async () => {
+    const session = await startImport(join(dir, 'VibeForge'));
+    expect(await finishImport(session.dir, join(dir, 'VibeForge'), 'nada')).toMatchObject({ error: expect.stringMatching(/Nenhum arquivo/) });
+  });
+});
+
+describe('aplicar, desfazer e descartar uma entrega', () => {
+  const deliver = async (files: Array<{ path: string; content: string; delete?: boolean }>) => {
+    const head = sh(repo, 'rev-parse', 'HEAD');
+    const done = await deliverToBranch({
+      root: repo,
+      base: head,
+      files,
+      message: 'VibeForge: entrega',
+      branchHint: 'entrega',
+      worktreesDir: join(dir, 'wt'),
+    });
+    return { ...done!, head };
+  };
+
+  it('aplica com um merge na branch atual e apaga a branch da entrega', async () => {
+    const d = await deliver([{ path: 'src/novo.ts', content: 'export const novo = 1;\n' }]);
+    const result = await applyDelivery(repo, d.branch, 'VibeForge: aplicar entrega');
+    expect(result).toMatchObject({ ok: true, target: 'main', tip: d.commit });
+    expect(readFileSync(join(repo, 'src', 'novo.ts'), 'utf8')).toContain('novo = 1');
+    expect(sh(repo, 'log', '--format=%s', '-1')).toBe('VibeForge: aplicar entrega');
+    // Um merge de verdade (dois pais): dá para desfazer sem reescrever histórico.
+    expect(sh(repo, 'rev-list', '--parents', '-n', '1', 'HEAD').split(' ')).toHaveLength(3);
+    expect(sh(repo, 'branch', '--list', d.branch)).toBe('');
+    expect(await applyDelivery(repo, d.branch, 'de novo')).toMatchObject({ error: expect.stringMatching(/não existe mais/) });
+  });
+
+  it('recusa aplicar com arquivos alterados sem commit, e não mexe em nada', async () => {
+    const d = await deliver([{ path: 'src/novo.ts', content: 'x' }]);
+    writeFileSync(join(repo, 'README.md'), '# mexido por você\n');
+    const before = sh(repo, 'rev-parse', 'HEAD');
+    expect(await applyDelivery(repo, d.branch, 'm')).toMatchObject({ error: expect.stringMatching(/1 arquivo alterado.*README\.md/) });
+    expect(sh(repo, 'rev-parse', 'HEAD')).toBe(before);
+    expect(readFileSync(join(repo, 'README.md'), 'utf8')).toBe('# mexido por você\n');
+  });
+
+  it('conflito: aborta, lista os arquivos e deixa a pasta como estava', async () => {
+    const d = await deliver([{ path: 'src/app.ts', content: 'export const app = 2;\n' }]);
+    writeFileSync(join(repo, 'src', 'app.ts'), 'export const app = 3;\n');
+    sh(repo, 'commit', '-qam', 'mudei também');
+    const before = sh(repo, 'rev-parse', 'HEAD');
+    const result = await applyDelivery(repo, d.branch, 'm');
+    expect(result).toMatchObject({ conflicts: ['src/app.ts'] });
+    expect(sh(repo, 'rev-parse', 'HEAD')).toBe(before);
+    expect(sh(repo, 'status', '--porcelain')).toBe('');
+    expect(sh(repo, 'branch', '--list', d.branch)).not.toBe('');
+  });
+
+  it('arquivo novo sem commit com o mesmo nome: explica, sem apagar o do usuário', async () => {
+    const d = await deliver([{ path: 'notas.md', content: 'da equipe' }]);
+    writeFileSync(join(repo, 'notas.md'), 'meu rascunho');
+    const result = await applyDelivery(repo, d.branch, 'm');
+    expect(result).toMatchObject({ error: expect.stringMatching(/mesmo nome.*notas\.md/) });
+    expect(readFileSync(join(repo, 'notas.md'), 'utf8')).toBe('meu rascunho');
+  });
+
+  it('desfaz com um commit que inverte o merge', async () => {
+    const d = await deliver([
+      { path: 'src/novo.ts', content: 'x' },
+      { path: 'README.md', content: '', delete: true },
+    ]);
+    const applied = (await applyDelivery(repo, d.branch, 'aplicar')) as { mergeCommit: string };
+    expect(existsSync(join(repo, 'README.md'))).toBe(false);
+    const undone = await undoDelivery(repo, applied.mergeCommit, 'VibeForge: desfazer');
+    expect(undone).toMatchObject({ ok: true });
+    expect(existsSync(join(repo, 'src', 'novo.ts'))).toBe(false);
+    expect(readFileSync(join(repo, 'README.md'), 'utf8')).toBe('# app\n');
+    expect(sh(repo, 'log', '--format=%s', '-1')).toBe('VibeForge: desfazer');
+  });
+
+  it('descartar apaga a branch; branch que já sumiu conta como descartada', async () => {
+    const d = await deliver([{ path: 'lixo.txt', content: 'x' }]);
+    expect(await forgeBranches(repo)).toEqual([expect.objectContaining({ branch: d.branch, tip: d.commit, subject: 'VibeForge: entrega' })]);
+    expect(await discardBranch(repo, d.branch)).toEqual({ ok: true });
+    expect(await forgeBranches(repo)).toEqual([]);
+    expect(await discardBranch(repo, d.branch)).toEqual({ ok: true });
+    expect(existsSync(join(repo, 'lixo.txt'))).toBe(false);
+  });
+
+  it('mostra o que mudou: arquivo novo, alterado e apagado, com o trecho do diff', async () => {
+    const d = await deliver([
+      { path: 'src/novo.ts', content: 'export const a = 1;\nexport const b = 2;\n' },
+      { path: 'src/app.ts', content: 'export const app = 2;\n' },
+      { path: 'README.md', content: '', delete: true },
+    ]);
+    const diff = await deliveryDiff(repo, d.head, d.commit);
+    expect(diff.totalFiles).toBe(3);
+    const byPath = Object.fromEntries(diff.files.map((f) => [f.path, f]));
+    expect(byPath['src/novo.ts']).toMatchObject({ status: 'novo', added: 2, removed: 0 });
+    expect(byPath['src/app.ts']).toMatchObject({ status: 'alterado', added: 1, removed: 1 });
+    expect(byPath['README.md']).toMatchObject({ status: 'apagado', removed: 1 });
+    expect(byPath['src/app.ts']!.patch).toContain('+export const app = 2;');
+    expect(byPath['src/app.ts']!.patch.startsWith('@@')).toBe(true);
   });
 });

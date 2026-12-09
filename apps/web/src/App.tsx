@@ -3,6 +3,7 @@ import type {
   ChatMessage,
   ChatStreamEvent,
   Conversation,
+  Project,
   ProviderId,
   RoutingMode,
   SettingsSnapshot,
@@ -12,6 +13,8 @@ import type {
 import { api, streamChat, type ChatRequest } from './api';
 import { ChatView } from './components/ChatView';
 import { ForgePanel } from './components/ForgePanel';
+import { NewProjectDialog } from './components/NewProjectDialog';
+import { ProjectView } from './components/ProjectView';
 import { SettingsDialog } from './components/SettingsDialog';
 import { Sidebar } from './components/Sidebar';
 
@@ -64,13 +67,19 @@ function loadMode(): RoutingMode {
 }
 
 export function App() {
+  const [projects, setProjects] = useState<Project[]>([]);
   const [conversations, setConversations] = useState<Conversation[]>([]);
   const [currentId, setCurrentId] = useState<string | null>(null);
+  /** Projeto da sessão nova, que só vira conversa quando a primeira mensagem sai. */
+  const [draftProjectId, setDraftProjectId] = useState<string | null>(null);
+  /** A tela do projeto aberta no lugar do chat. */
+  const [projectPage, setProjectPage] = useState<string | null>(null);
+  const [welcome, setWelcome] = useState<string | null>(null);
+  const [newProjectOpen, setNewProjectOpen] = useState(false);
   const [messages, setMessages] = useState<ChatMessage[]>([]);
   const [settings, setSettings] = useState<SettingsSnapshot>({
     providers: [],
     routing: { fast: null, smart: null, frontend: null, auto: true, workers: 3 },
-    project: null,
     teamNotes: [],
   });
   const [streaming, setStreaming] = useState<StreamingState | null>(null);
@@ -99,15 +108,25 @@ export function App() {
     setConversations(await api.listConversations());
   }, []);
 
+  /** Nome, ordem e entregas esperando mudam com o uso: a barra lateral acompanha. */
+  const refreshProjects = useCallback(async () => {
+    setProjects(await api.listProjects().catch(() => []));
+  }, []);
+
   useEffect(() => {
-    Promise.all([api.listConversations(), api.getSettings()])
-      .then(([convs, snapshot]) => {
+    Promise.all([api.listConversations(), api.getSettings(), api.listProjects()])
+      .then(([convs, snapshot, list]) => {
         setConversations(convs);
         setSettings(snapshot);
+        setProjects(list);
         if (convs[0]) setCurrentId(convs[0].id);
       })
       .catch((e: Error) => setError(e.message));
   }, []);
+
+  const current = conversations.find((c) => c.id === currentId) ?? null;
+  const sessionProjectId = currentId ? (current?.projectId ?? null) : draftProjectId;
+  const sessionProject = projects.find((p) => p.id === sessionProjectId) ?? null;
 
   useEffect(() => {
     if (!currentId) {
@@ -124,13 +143,43 @@ export function App() {
     };
   }, [currentId]);
 
-  const newConversation = useCallback(() => {
+  /** Sessão nova: num projeto, ou solta (null). */
+  const newSession = useCallback((projectId: string | null) => {
     abortRef.current?.abort();
+    setProjectPage(null);
     setCurrentId(null);
+    setDraftProjectId(projectId);
     setMessages([]);
     setError(null);
     setSidebarOpen(false);
   }, []);
+
+  const openConversation = useCallback((id: string) => {
+    setProjectPage(null);
+    setCurrentId(id);
+    setError(null);
+    setSidebarOpen(false);
+  }, []);
+
+  const openProject = useCallback((id: string) => {
+    setProjectPage(id);
+    setWelcome(null);
+    setSidebarOpen(false);
+  }, []);
+
+  const moveConversation = useCallback(
+    async (projectId: string | null) => {
+      if (!currentId) return;
+      try {
+        const moved = await api.moveConversation(currentId, projectId);
+        setConversations((list) => list.map((c) => (c.id === moved.id ? moved : c)));
+        void refreshProjects();
+      } catch (e) {
+        setError((e as Error).message);
+      }
+    },
+    [currentId, refreshProjects],
+  );
 
   const update = (next: StreamingState | null) => {
     streamingRef.current = next;
@@ -188,6 +237,8 @@ export function App() {
         case 'done':
           setMessages((list) => [...list.filter((m) => m.id !== current?.replacedMessageId), event.message]);
           update(null);
+          // Uma entrega da equipe aparece como "esperando você" no projeto.
+          void refreshProjects();
           break;
         case 'error':
           update(null);
@@ -195,7 +246,7 @@ export function App() {
           break;
       }
     },
-    [refreshConversations],
+    [refreshConversations, refreshProjects],
   );
 
   const run = useCallback(
@@ -240,7 +291,7 @@ export function App() {
       let conversationId = currentId;
       if (!conversationId) {
         try {
-          const created = await api.createConversation();
+          const created = await api.createConversation(draftProjectId);
           conversationId = created.id;
           setCurrentId(created.id);
           setConversations((list) => [created, ...list]);
@@ -251,7 +302,7 @@ export function App() {
       }
       await run({ kind: 'message', conversationId, content, mode, attachmentIds });
     },
-    [currentId, mode, run],
+    [currentId, draftProjectId, mode, run],
   );
 
   const regenerate = useCallback(async () => {
@@ -285,42 +336,78 @@ export function App() {
   return (
     <div className="flex h-full overflow-hidden">
       <Sidebar
+        projects={projects}
         conversations={conversations}
-        currentId={currentId}
+        currentId={projectPage ? null : currentId}
+        activeProjectId={projectPage ?? sessionProjectId}
+        projectPageOpen={projectPage !== null}
         settings={settings}
         open={sidebarOpen}
         onClose={() => setSidebarOpen(false)}
-        onSelect={(id) => {
-          setCurrentId(id);
-          setError(null);
-          setSidebarOpen(false);
-        }}
-        onNew={newConversation}
+        onSelect={openConversation}
+        onOpenProject={openProject}
+        onNewSession={newSession}
+        onNewProject={() => setNewProjectOpen(true)}
         onOpenSettings={() => setSettingsOpen(true)}
       />
-      <ChatView
-        messages={messages}
-        streaming={streaming}
-        error={error}
-        hasProvider={hasProvider}
-        hasSmart={hasSmart}
-        mode={mode}
-        onModeChange={setMode}
-        onSend={send}
-        onRegenerate={regenerate}
-        onStop={stop}
-        onDismissError={() => setError(null)}
-        onRetry={messages.length > 0 ? retry : undefined}
-        onOpenSettings={() => setSettingsOpen(true)}
-        onOpenSidebar={() => setSidebarOpen(true)}
-        panelOpen={panelOpen}
-        onTogglePanel={togglePanel}
-      />
-      {panelOpen && (messages.length > 0 || streaming) && (
+      {projectPage ? (
+        <ProjectView
+          key={projectPage}
+          projectId={projectPage}
+          conversations={conversations}
+          welcome={welcome}
+          onOpenSession={openConversation}
+          onNewSession={() => newSession(projectPage)}
+          onChanged={() => void refreshProjects()}
+          onRemoved={() => {
+            setProjectPage(null);
+            void refreshProjects();
+            void refreshConversations();
+          }}
+          onOpenSidebar={() => setSidebarOpen(true)}
+        />
+      ) : (
+        <ChatView
+          messages={messages}
+          streaming={streaming}
+          error={error}
+          hasProvider={hasProvider}
+          hasSmart={hasSmart}
+          mode={mode}
+          onModeChange={setMode}
+          onSend={send}
+          onRegenerate={regenerate}
+          onStop={stop}
+          onDismissError={() => setError(null)}
+          onRetry={messages.length > 0 ? retry : undefined}
+          onOpenSettings={() => setSettingsOpen(true)}
+          onOpenSidebar={() => setSidebarOpen(true)}
+          panelOpen={panelOpen}
+          onTogglePanel={togglePanel}
+          project={sessionProject}
+          projects={projects}
+          canMove={currentId !== null}
+          onOpenProject={openProject}
+          onMove={(projectId) => void moveConversation(projectId)}
+        />
+      )}
+      {!projectPage && panelOpen && (messages.length > 0 || streaming) && (
         <ForgePanel messages={messages} streaming={streaming} settings={settings} overlay={!wide} onClose={togglePanel} />
       )}
       {settingsOpen && (
         <SettingsDialog settings={settings} onClose={() => setSettingsOpen(false)} onSaved={setSettings} />
+      )}
+      {newProjectOpen && (
+        <NewProjectDialog
+          onClose={() => setNewProjectOpen(false)}
+          onCreated={(project, note) => {
+            setNewProjectOpen(false);
+            void refreshProjects();
+            setProjectPage(project.id);
+            setWelcome(note ?? null);
+            setSidebarOpen(false);
+          }}
+        />
       )}
     </div>
   );

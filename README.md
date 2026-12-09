@@ -73,19 +73,38 @@ Como isso é feito, e o que não pode mudar:
 
 Se um dia este app for distribuído a outras pessoas, essas quatro primeiras regras continuam valendo, cada usuário precisa entrar com a própria conta, e é preciso aceitar os Termos Comerciais da Anthropic. O nome e o logo do Claude Code também não podem virar nome nem marca deste produto: dá para dizer em texto simples que ele executa o Claude Code, e é o que esta documentação faz.
 
-## Equipe no seu projeto
+## Projetos
 
-Em **Configurações → Projeto**, clique em **Procurar…** e navegue até a pasta do projeto. Se ela ainda não for um repositório git, o botão **Criar o git aqui e usar** faz o `git init`, escreve um `.gitignore` conforme o seu projeto (protegendo `.env` e pastas de dependência) e faz o primeiro commit. A partir daí:
+O VibeForge é organizado por **projeto**. Na barra lateral, cada projeto mostra as suas sessões; abrir uma sessão já põe o projeto no contexto, sem trocar caminho em lugar nenhum. Cada projeto tem a sua memória, o seu mapa, a sua verificação, a sua conta de economia e o histórico do que a equipe entregou. Conversas que não são de nenhum projeto ficam em **Conversas soltas**, e uma sessão pode mudar de projeto pelo topo do chat.
 
-- O Inteligente lê o projeto (só lê) antes de responder ou de dividir um trabalho.
+**Novo projeto**, de quatro jeitos:
+
+- **Pasta do PC:** navegue até a pasta. O VibeForge trabalha nela onde ela está. Se ainda não tiver git, **Criar o git aqui e usar** faz o `git init`, escreve um `.gitignore` conforme o projeto (protegendo `.env` e pastas de dependência) e faz o primeiro commit.
+- **Arrastar pasta** (ou **Escolher a pasta**): o navegador não revela onde a pasta fica, então o VibeForge guarda uma **cópia** em `~/VibeForge`, com git e primeiro commit. A original não é tocada. Pastas de dependências (`node_modules`, `.venv`...) e arquivos acima de 50 MB ficam de fora; caminhos com `..`, `.git` ou link são recusados.
+- **GitHub:** cole o endereço (ou só `usuario/projeto`). Só `https://` é aceito, sem senha ou token no link; repositório privado usa o login do git do seu computador. Vai para `~/VibeForge`.
+- **Do zero:** pasta nova em `~/VibeForge`, com README, git e primeiro commit.
+
+A pasta dos projetos criados pelo forge muda com a variável `VIBEFORGE_PROJECTS`. **Tirar projeto do VibeForge** só apaga o cadastro: a pasta e as branches ficam no seu computador, e as sessões viram conversas soltas.
+
+## A equipe no projeto
+
+- O Inteligente lê o projeto (só lê) antes de responder ou de dividir um trabalho, inclusive quando a conversa começa no Rápido e ele pede ajuda.
 - Quando ele divide, cada executor recebe os arquivos de que precisa e devolve os arquivos completos que criou ou alterou. **As IAs nunca gravam direto:** o VibeForge confere cada caminho e grava ele mesmo.
 - O Inteligente revisa, corrige o que for preciso e resolve os casos em que dois pedaços mexeram no mesmo arquivo.
 - A equipe pode criar, alterar e **apagar** arquivos. Apagar só vale para arquivos (nunca pastas), e um link é apagado como link: o arquivo para onde ele aponta fica intacto.
 - **Ponto de partida:** a equipe parte de como a sua pasta está agora. Se você tem mudanças sem commit, o VibeForge tira uma foto delas num índice temporário, sem mexer na sua pasta, no seu índice nem nas suas branches. Arquivos novos que parecem segredo (`.env`, chaves `.pem`, `id_rsa`...) ou com mais de 2 MB ficam de fora da foto.
-- **Verificação antes da revisão** (desligada até você ligar): um comando seu, como `pnpm test`, roda na cópia do projeto, usando as dependências que você já instalou. Se falhar, uma IA da equipe tenta consertar até duas vezes, e o Claude só revisa depois. Se a revisão mexer nos arquivos, a verificação roda de novo. O VibeForge sugere o comando olhando o projeto, mas quem liga é você: a verificação executa no seu computador o código que as IAs escreveram.
-- O resultado vira uma **branch nova** (`vibeforge/...`) numa cópia separada do projeto. A sua pasta de trabalho e a sua branch atual **nunca** são alteradas. A resposta diz o nome da branch, os arquivos que mudaram ou foram apagados, o resultado da verificação e como conferir (`git diff`) e trazer (`git merge`).
+- **Verificação antes da revisão** (desligada até você ligar, na tela do projeto): um comando seu, como `pnpm test`, roda na cópia do projeto, usando as dependências que você já instalou. Se falhar, uma IA da equipe tenta consertar até duas vezes, e o Claude só revisa depois. Se a revisão mexer nos arquivos, a verificação roda de novo. O VibeForge sugere o comando olhando o projeto, mas quem liga é você: a verificação executa no seu computador o código que as IAs escreveram.
+- O resultado vira uma **branch nova** (`vibeforge/...`) numa cópia separada do projeto, e entra em **Entregas**, na tela do projeto. A equipe **nunca** altera a sua pasta nem a sua branch.
 
-Proteções: nenhum caminho fora do projeto, nada dentro de `.git`, nenhum link simbólico seguido ao gravar, e os hooks do repositório não rodam no commit do VibeForge.
+**Entregas**, na tela do projeto:
+
+- **Ver mudanças:** os arquivos novos, alterados e apagados, com o trecho do diff de cada um.
+- **Aplicar no projeto:** um merge da entrega na sua branch atual, com um commit de merge. Só com a pasta limpa: se você tem arquivos alterados sem commit, o VibeForge recusa e diz quais, em vez de misturar. Em conflito, o merge é abortado inteiro e nada muda. Depois de aplicada, a branch da entrega é apagada.
+- **Desfazer:** um commit novo que inverte a aplicação. Nada do histórico é reescrito.
+- **Descartar:** apaga a branch de uma entrega que você não quer.
+- Branches `vibeforge/...` de antes do histórico aparecem como "branch antiga", e uma entrega mesclada ou apagada pelo terminal muda de estado sozinha.
+
+Proteções: nenhum caminho fora do projeto, nada dentro de `.git`, nenhum link simbólico seguido ao gravar, e os hooks do repositório não rodam nos commits do VibeForge (nem no merge de aplicar).
 
 ## Memória do projeto
 
@@ -93,12 +112,12 @@ Com um projeto escolhido, o VibeForge mantém a memória dele em `.vibeforge/mem
 
 - **Quem recebe:** o Inteligente recebe o Básico, os Padrões e só as decisões que têm a ver com o pedido (até 6 mil caracteres). Cada executor recebe as decisões ligadas aos arquivos do pedaço dele (até 3 mil). O Rápido não recebe nada: o "oi" continua na hora.
 - **Como entra:** a memória vai como informação, não como ordem. Se ela contradisser o código, o código vale.
-- **Como é atualizada:** depois de cada entrega da equipe, uma IA grátis propõe o que mudar a partir dos fatos (arquivos mudados, verificação, revisão), e o VibeForge aplica com regras fixas. A atualização automática nunca tira o que você escreveu nem o que é `[fixo]`, e nunca guarda segredo. A memória vai num commit à parte na mesma branch da entrega, e você vê no diff antes do merge.
-- **Você manda:** "lembra que a gente usa pnpm" vira anotação fixa e já vale na próxima resposta; "esquece..." tira uma anotação (se o pedido bater com mais de uma, o VibeForge pergunta qual). Os dois respondem na hora, sem chamar IA nenhuma. Vão para o arquivo na próxima entrega, ou agora, com "Salvar memória agora" em Configurações → Projeto.
+- **Como é atualizada:** depois de cada entrega da equipe, uma IA grátis propõe o que mudar a partir dos fatos (arquivos mudados, verificação, revisão), e o VibeForge aplica com regras fixas. A atualização automática nunca tira o que você escreveu nem o que é `[fixo]`, e nunca guarda segredo. A memória vai num commit à parte na mesma branch da entrega, e você vê em "Ver mudanças" antes de aplicar.
+- **Você manda:** "lembra que a gente usa pnpm" vira anotação fixa e já vale na próxima resposta; "esquece..." tira uma anotação (se o pedido bater com mais de uma, o VibeForge pergunta qual). Os dois respondem na hora, sem chamar IA nenhuma. Vão para o arquivo na próxima entrega, ou agora, com "Salvar memória agora" na tela do projeto (vira uma entrega de memória, para aplicar).
 - **Anotação velha:** cada decisão automática guarda os arquivos e o commit. Se esses arquivos mudaram muito desde então, ela vai marcada como "pode estar desatualizada".
-- **Mapa do projeto:** o Inteligente recebe, junto com a memória, um mapa das pastas: o que mora em cada uma e as funções e classes que ela oferece. As funções são lidas do código na hora, sem IA (TypeScript, JavaScript, Python, Go, Rust, Java, Kotlin, C#, PHP e Ruby), respeitando o `.gitignore`. A frase de cada pasta é escrita por uma IA grátis e fica na parte "Mapa" da memória, onde você corrige à mão; uma frase que já existe nunca é trocada. As pastas do pedido vêm primeiro, até 3.500 caracteres. Pastas novas ganham frase a cada entrega; o botão "Montar mapa", em Configurações → Projeto, descreve as que faltam de uma vez.
+- **Mapa do projeto:** o Inteligente recebe, junto com a memória, um mapa das pastas: o que mora em cada uma e as funções e classes que ela oferece. As funções são lidas do código na hora, sem IA (TypeScript, JavaScript, Python, Go, Rust, Java, Kotlin, C#, C, C++, Lua, PHP e Ruby), respeitando o `.gitignore`. A frase de cada pasta é escrita por uma IA grátis e fica na parte "Mapa" da memória, onde você corrige à mão; uma frase que já existe nunca é trocada. As pastas do pedido vêm primeiro, até 3.500 caracteres. Pastas novas ganham frase a cada entrega; o botão "Montar mapa", na tela do projeto, descreve as que faltam de uma vez.
 - **Fora do VibeForge:** um trecho marcado no `CLAUDE.md` e no `AGENTS.md` aponta para a memória, para o Claude Code e o Codex acharem ela sozinhos. O resto desses arquivos não é tocado.
-- **Está economizando?** Configurações → Projeto mostra, para as respostas do Inteligente nos últimos 30 dias, com e sem memória: arquivos lidos por resposta, tamanho das instruções da equipe, respostas refeitas e quanto de memória foi junto.
+- **Está economizando?** A tela do projeto mostra, para as respostas do Inteligente naquele projeto nos últimos 30 dias, com e sem memória: arquivos lidos por resposta, tamanho das instruções da equipe, respostas refeitas e quanto de memória foi junto.
 
 ## Anexar imagens e arquivos
 

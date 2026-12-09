@@ -88,3 +88,83 @@ describe('Store', () => {
     expect((await store.getConversation(LOCAL_ACTOR, conv.id))?.title).toBe('Persistente');
   });
 });
+
+describe('projetos', () => {
+  it('cadastra, lista do mais usado e não duplica a mesma pasta', async () => {
+    const a = await store.createProject(LOCAL_ACTOR, { name: 'loja', path: '/p/loja', origin: 'pasta' });
+    const b = await store.createProject(LOCAL_ACTOR, { name: 'blog', path: '/p/blog', origin: 'novo' });
+    expect((await store.createProject(LOCAL_ACTOR, { name: 'outro nome', path: '/p/loja', origin: 'pasta' })).id).toBe(a.id);
+    // Usar a loja de novo põe ela no topo.
+    expect((await store.listProjects(LOCAL_ACTOR)).map((p) => p.id)).toEqual([a.id, b.id]);
+    await store.touchProject(LOCAL_ACTOR, b.id);
+    expect((await store.listProjects(LOCAL_ACTOR))[0]!.id).toBe(b.id);
+  });
+
+  it('sessões nascem no projeto e contam na lista', async () => {
+    const p = await store.createProject(LOCAL_ACTOR, { name: 'loja', path: '/p/loja', origin: 'pasta' });
+    const c = await store.createConversation(LOCAL_ACTOR, 'Carrinho', p.id);
+    await store.createConversation(LOCAL_ACTOR, 'Solta');
+    expect(c.projectId).toBe(p.id);
+    expect((await store.getProject(LOCAL_ACTOR, p.id))!.sessions).toBe(1);
+    expect((await store.listConversations(LOCAL_ACTOR)).find((x) => x.title === 'Solta')!.projectId).toBeNull();
+  });
+
+  it('tirar o projeto do forge solta as sessões e apaga o histórico, sem mexer em mais nada', async () => {
+    const p = await store.createProject(LOCAL_ACTOR, { name: 'loja', path: '/p/loja', origin: 'pasta' });
+    const c = await store.createConversation(LOCAL_ACTOR, 'Carrinho', p.id);
+    await store.addOperation(LOCAL_ACTOR, { projectId: p.id, kind: 'entrega', title: 't', branch: 'vibeforge/x', base: 'a', tip: 'b', files: 1 });
+    await store.deleteProject(LOCAL_ACTOR, p.id);
+    expect(await store.getProject(LOCAL_ACTOR, p.id)).toBeNull();
+    expect((await store.getConversation(LOCAL_ACTOR, c.id))!.projectId).toBeNull();
+    expect(await store.listOperations(LOCAL_ACTOR, p.id)).toEqual([]);
+  });
+
+  it('o histórico guarda a entrega e conta o que espera você', async () => {
+    const p = await store.createProject(LOCAL_ACTOR, { name: 'loja', path: '/p/loja', origin: 'pasta' });
+    const op = await store.addOperation(LOCAL_ACTOR, {
+      projectId: p.id,
+      kind: 'entrega',
+      title: 'Cadastro',
+      branch: 'vibeforge/cadastro',
+      base: 'aaa',
+      tip: 'bbb',
+      files: 3,
+      check: 'passou',
+    });
+    expect(op.status).toBe('aguardando');
+    expect((await store.getProject(LOCAL_ACTOR, p.id))!.waiting).toBe(1);
+    await store.updateOperation(LOCAL_ACTOR, op.id, { status: 'aplicada', target: 'main', mergeCommit: 'ccc' });
+    const after = await store.getOperation(LOCAL_ACTOR, op.id);
+    expect(after).toMatchObject({ status: 'aplicada', target: 'main', mergeCommit: 'ccc', check: 'passou', files: 3 });
+    expect((await store.getProject(LOCAL_ACTOR, p.id))!.waiting).toBe(0);
+  });
+
+  it('o projeto ativo de antes vira projeto e leva as conversas que existiam', async () => {
+    const schema = await import('../src/schema.js');
+    const old = await store.createConversation(LOCAL_ACTOR, 'Antiga');
+    await store.db.insert(schema.projectSettings).values({
+      workspaceId: 'local',
+      userId: 'local',
+      path: '/home/rafa/Modded_Teste',
+      checkCommand: 'pnpm test',
+      updatedAt: Date.now(),
+    });
+    await store.adoptLegacyProject(LOCAL_ACTOR);
+    const [project] = await store.listProjects(LOCAL_ACTOR);
+    expect(project).toMatchObject({ name: 'Modded_Teste', path: '/home/rafa/Modded_Teste', checkCommand: 'pnpm test', sessions: 1 });
+    expect((await store.getConversation(LOCAL_ACTOR, old.id))!.projectId).toBe(project!.id);
+    // Uma vez só: a linha antiga sai.
+    await store.adoptLegacyProject(LOCAL_ACTOR);
+    expect(await store.listProjects(LOCAL_ACTOR)).toHaveLength(1);
+  });
+
+  it('as medidas separam por projeto', async () => {
+    const p = await store.createProject(LOCAL_ACTOR, { name: 'loja', path: '/p/loja', origin: 'pasta' });
+    const base = { tier: 'smart' as const, memoryChars: 10, inputChars: 100, projectReads: 2, pieces: 0, piecePromptChars: 0 };
+    await store.recordMetrics(LOCAL_ACTOR, { ...base, messageId: 'm1', projectId: p.id });
+    await store.recordMetrics(LOCAL_ACTOR, { ...base, messageId: 'm2', projectId: null });
+    const since = Date.now() - 60_000;
+    expect((await store.metricsSummary(LOCAL_ACTOR, since, p.id)).withMemory.responses).toBe(1);
+    expect((await store.metricsSummary(LOCAL_ACTOR, since)).withMemory.responses).toBe(2);
+  });
+});

@@ -1,5 +1,5 @@
 import { sql } from 'drizzle-orm';
-import { index, integer, primaryKey, sqliteTable, text } from 'drizzle-orm/sqlite-core';
+import { index, integer, primaryKey, sqliteTable, text, uniqueIndex } from 'drizzle-orm/sqlite-core';
 
 // Toda tabela de dados do usuário carrega workspace_id e user_id desde o início,
 // para que uma futura versão com várias contas não exija reescrever o esquema.
@@ -22,6 +22,34 @@ export const users = sqliteTable('users', {
   createdAt: createdAt(),
 });
 
+/**
+ * Um projeto: uma pasta com git em que a equipe trabalha. Cada um tem as suas sessões,
+ * a sua memória (no arquivo dentro da pasta), a sua verificação e o seu histórico.
+ */
+export const projects = sqliteTable(
+  'projects',
+  {
+    id: text('id').primaryKey(),
+    workspaceId: text('workspace_id')
+      .notNull()
+      .references(() => workspaces.id),
+    userId: text('user_id')
+      .notNull()
+      .references(() => users.id),
+    name: text('name').notNull(),
+    path: text('path').notNull(),
+    /** Como o projeto chegou: pasta escolhida, cópia arrastada, clone do GitHub ou criado do zero. */
+    origin: text('origin', { enum: ['pasta', 'copia', 'github', 'novo'] }).notNull().default('pasta'),
+    /** Comando que confere o trabalho da equipe antes da revisão. Null: verificação desligada. */
+    checkCommand: text('check_command'),
+    createdAt: createdAt(),
+    updatedAt: integer('updated_at', { mode: 'number' }).notNull(),
+    /** Última vez que uma sessão do projeto foi usada: ordena a lista. */
+    openedAt: integer('opened_at', { mode: 'number' }).notNull(),
+  },
+  (t) => [uniqueIndex('projects_by_path').on(t.workspaceId, t.userId, t.path)],
+);
+
 export const conversations = sqliteTable(
   'conversations',
   {
@@ -33,10 +61,55 @@ export const conversations = sqliteTable(
       .notNull()
       .references(() => users.id),
     title: text('title').notNull(),
+    /** Null: conversa solta, sem projeto. */
+    projectId: text('project_id').references(() => projects.id, { onDelete: 'set null' }),
     createdAt: createdAt(),
     updatedAt: integer('updated_at', { mode: 'number' }).notNull(),
   },
-  (t) => [index('conversations_by_user').on(t.workspaceId, t.userId, t.updatedAt)],
+  (t) => [
+    index('conversations_by_user').on(t.workspaceId, t.userId, t.updatedAt),
+    index('conversations_by_project').on(t.projectId, t.updatedAt),
+  ],
+);
+
+/**
+ * O que a equipe fez num projeto: cada entrega numa branch, e o que aconteceu com ela
+ * depois (aplicada, desfeita, descartada). É o histórico que aparece na tela do projeto.
+ */
+export const operations = sqliteTable(
+  'operations',
+  {
+    id: text('id').primaryKey(),
+    workspaceId: text('workspace_id')
+      .notNull()
+      .references(() => workspaces.id),
+    userId: text('user_id')
+      .notNull()
+      .references(() => users.id),
+    projectId: text('project_id')
+      .notNull()
+      .references(() => projects.id, { onDelete: 'cascade' }),
+    conversationId: text('conversation_id').references(() => conversations.id, { onDelete: 'set null' }),
+    /** entrega: trabalho da equipe; memoria: só a memória; antiga: branch do forge achada sem registro. */
+    kind: text('kind', { enum: ['entrega', 'memoria', 'antiga'] }).notNull(),
+    title: text('title').notNull(),
+    branch: text('branch'),
+    /** De onde a branch partiu e onde ela termina: é daqui que sai o "ver mudanças". */
+    base: text('base'),
+    tip: text('tip'),
+    files: integer('files').notNull().default(0),
+    check: text('check', { enum: ['passou', 'falhou'] }),
+    status: text('status', { enum: ['aguardando', 'aplicada', 'desfeita', 'descartada'] }).notNull(),
+    /** Branch do usuário em que a entrega foi aplicada, e os commits de aplicar e desfazer. */
+    target: text('target'),
+    mergeCommit: text('merge_commit'),
+    revertCommit: text('revert_commit'),
+    /** Uma frase sobre o que aconteceu por último, em linguagem simples. */
+    note: text('note'),
+    createdAt: createdAt(),
+    updatedAt: integer('updated_at', { mode: 'number' }).notNull(),
+  },
+  (t) => [index('operations_by_project').on(t.projectId, t.createdAt)],
 );
 
 export const messages = sqliteTable(
@@ -212,6 +285,8 @@ export const responseMetrics = sqliteTable(
     /** Tamanho médio da instrução de cada pedaço, quando houve divisão. */
     piecePromptChars: integer('piece_prompt_chars').notNull().default(0),
     regenerated: integer('regenerated', { mode: 'boolean' }).notNull().default(false),
+    /** Projeto da sessão, para cada projeto ter a sua conta. */
+    projectId: text('project_id'),
     createdAt: createdAt(),
   },
   (t) => [index('response_metrics_by_time').on(t.workspaceId, t.userId, t.createdAt)],

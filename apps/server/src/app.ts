@@ -1,5 +1,6 @@
+import { spawn } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
-import { homedir, tmpdir } from 'node:os';
+import { homedir, platform, tmpdir } from 'node:os';
 import { existsSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import fastifyStatic from '@fastify/static';
@@ -89,9 +90,10 @@ import {
   listModelsSchema,
   providerIdSchema,
   foldersSchema,
-  initRepoSchema,
-  projectCheckSchema,
-  projectSchema,
+  createProjectSchema,
+  importStartSchema,
+  moveConversationSchema,
+  updateProjectSchema,
   providerSettingsSchema,
   regenerateSchema,
   routingSettingsSchema,
@@ -110,6 +112,11 @@ import {
   type PieceWeight,
   type TeamPiece,
   type ProviderId,
+  type Operation,
+  type OperationDiff,
+  type Project,
+  type ProjectOrigin,
+  type ProjectOverview,
   type ProjectStatus,
   type ProviderStatus,
   type RoutingMode,
@@ -117,7 +124,26 @@ import {
   type SettingsSnapshot,
 } from '@vibeforge/shared';
 import {
+  MAX_IMPORT_BYTES,
+  MAX_IMPORT_FILE_BYTES,
+  MAX_IMPORT_FILES,
   Workbench,
+  applyDelivery,
+  branchTip,
+  cleanImports,
+  cloneProject,
+  countChanged,
+  createEmptyProject,
+  defaultProjectsHome,
+  deliveryDiff,
+  discardBranch,
+  finishImport,
+  forgeBranches,
+  isAncestor,
+  mergeBase,
+  receiveImportFile,
+  startImport,
+  undoDelivery,
   initRepo,
   inspectProject,
   listFolders,
@@ -170,6 +196,10 @@ export interface AppOptions {
   worktreesDir?: string;
   /** Onde ficam os anexos do chat. Padrão: ~/.vibeforge/anexos. */
   uploadsDir?: string;
+  /** Onde ficam os projetos criados pelo forge (do zero, cópia, GitHub). Padrão: ~/VibeForge. */
+  projectsDir?: string;
+  /** Abre a pasta no gerenciador de arquivos. Trocável nos testes. */
+  openFolder?: (path: string) => void;
   /** GPT pela assinatura, pelo Codex instalado no computador. Trocável nos testes. */
   codexAgent?: LocalAgentAdapter;
   /** Consulta a lista de modelos no provedor. Trocável nos testes. */
@@ -367,7 +397,7 @@ export async function buildApp(options: AppOptions): Promise<FastifyInstance> {
     if (routing.fast !== current.fast || routing.smart !== current.smart || routing.frontend !== current.frontend || routing.auto !== current.auto || routing.workers !== current.workers) {
       await store.saveRouting(LOCAL_ACTOR, routing);
     }
-    return { providers, routing, teamNotes, project: await projectStatus() };
+    return { providers, routing, teamNotes };
   }
 
   interface MemoryContext {
@@ -409,20 +439,19 @@ export async function buildApp(options: AppOptions): Promise<FastifyInstance> {
     return buildMap(await projectSymbols(root), mapDescriptions(memory));
   }
 
-  /** O projeto ativo, conferido agora: a pasta pode ter mudado desde que foi escolhida. */
-  async function activeProject(): Promise<{ path: string; info: ProjectInfo | { error: string } } | null> {
-    const path = await store.getProjectPath(LOCAL_ACTOR);
-    if (!path) return null;
-    return { path, info: await inspectProject(path) };
+  /** O projeto cadastrado, conferido agora: a pasta pode ter mudado desde que foi escolhida. */
+  async function projectById(id: string | null | undefined): Promise<{ project: Project; info: ProjectInfo | { error: string } } | null> {
+    if (!id) return null;
+    const project = await store.getProject(LOCAL_ACTOR, id);
+    if (!project) return null;
+    return { project, info: await inspectProject(project.path) };
   }
 
-  async function projectStatus(): Promise<ProjectStatus | null> {
-    const project = await activeProject();
-    if (!project) return null;
-    const { path, info } = project;
-    const checkCommand = (await store.getProject(LOCAL_ACTOR))?.checkCommand ?? null;
+  /** Como a pasta do projeto está agora: git, memória, mapa e verificação. */
+  async function projectStatus(project: Project, info: ProjectInfo | { error: string }): Promise<ProjectStatus> {
+    const checkCommand = project.checkCommand;
     if ('error' in info) {
-      return { path, name: null, branch: null, head: null, uncommitted: 0, error: info.error, checkCommand, suggestedCheck: null, memory: null };
+      return { path: project.path, name: null, branch: null, head: null, uncommitted: 0, error: info.error, checkCommand, suggestedCheck: null, memory: null };
     }
     const memoryText = await readMemoryFile(info.root);
     const pending = await store.listPendingMemory(LOCAL_ACTOR, info.root);
@@ -447,6 +476,12 @@ export async function buildApp(options: AppOptions): Promise<FastifyInstance> {
     };
   }
 
+  async function projectOverview(id: string): Promise<ProjectOverview | null> {
+    const found = await projectById(id);
+    if (!found) return null;
+    return { project: found.project, status: await projectStatus(found.project, found.info) };
+  }
+
   app.get('/api/settings', async () => settingsSnapshot());
 
   /** O time agora: rodízio do Rápido (com o próximo da vez) e quem está trabalhando. */
@@ -468,12 +503,217 @@ export async function buildApp(options: AppOptions): Promise<FastifyInstance> {
     return view;
   });
 
+  // ---------- Projetos ----------
+
+  const projectsHome = () => options.projectsDir ?? defaultProjectsHome();
+  const openFolder =
+    options.openFolder ??
+    ((path: string) => {
+      const command = platform() === 'win32' ? 'explorer' : platform() === 'darwin' ? 'open' : 'xdg-open';
+      spawn(command, [path], { detached: true, stdio: 'ignore', shell: false })
+        .on('error', () => undefined)
+        .unref();
+    });
+
+  /** Projeto da rota, com a pasta conferida. Responde 404/409 sozinho quando não dá. */
+  async function usableProject(
+    id: string,
+    reply: FastifyReply,
+  ): Promise<{ project: Project; info: ProjectInfo } | null> {
+    const found = await projectById(id);
+    if (!found) {
+      void reply.code(404).send({ error: 'Projeto não encontrado.' });
+      return null;
+    }
+    if ('error' in found.info) {
+      void reply.code(409).send({ error: found.info.error });
+      return null;
+    }
+    return { project: found.project, info: found.info };
+  }
+
+  /** O que a tela mostra de uma operação (sem os commits internos). */
+  const operationView = (row: Awaited<ReturnType<typeof store.listOperations>>[number]): Operation => ({
+    id: row.id,
+    projectId: row.projectId,
+    conversationId: row.conversationId,
+    kind: row.kind,
+    title: row.title,
+    branch: row.branch,
+    files: row.files,
+    check: row.check,
+    status: row.status,
+    target: row.target,
+    note: row.note,
+    createdAt: row.createdAt,
+    updatedAt: row.updatedAt,
+  });
+
+  /**
+   * Põe o histórico em dia com o repositório: branch do forge sem registro entra como
+   * "antiga", e entrega esperando que já foi mesclada (ou apagada) pelo terminal muda de estado.
+   */
+  async function reconcile(project: Project, root: string): Promise<void> {
+    const branches = await forgeBranches(root);
+    const known = new Set((await store.listOperations(LOCAL_ACTOR, project.id)).map((o) => o.branch).filter(Boolean));
+    for (const b of branches) {
+      if (known.has(b.branch)) continue;
+      const base = await mergeBase(root, b.tip);
+      await store.addOperation(LOCAL_ACTOR, {
+        projectId: project.id,
+        kind: 'antiga',
+        title: b.subject.replace(/^VibeForge:\s*/, '') || b.branch,
+        branch: b.branch,
+        base,
+        tip: b.tip,
+        files: base ? await countChanged(root, base, b.tip) : 0,
+        createdAt: b.date,
+      });
+    }
+    const live = new Set(branches.map((b) => b.branch));
+    for (const op of await store.listOperations(LOCAL_ACTOR, project.id)) {
+      if (op.status !== 'aguardando' || !op.branch) continue;
+      const merged = op.tip ? await isAncestor(root, op.tip) : false;
+      if (merged) {
+        await store.updateOperation(LOCAL_ACTOR, op.id, { status: 'aplicada', note: 'Já estava no projeto (aplicada fora do VibeForge).' });
+      } else if (!live.has(op.branch)) {
+        await store.updateOperation(LOCAL_ACTOR, op.id, { status: 'descartada', note: 'A branch foi apagada fora do VibeForge.' });
+      }
+    }
+  }
+
+  app.get('/api/projects', async () => store.listProjects(LOCAL_ACTOR));
+
+  /** Pasta do PC, GitHub ou do zero. A cópia arrastada chega em partes, pelas rotas de importação. */
+  app.post('/api/projects', async (request, reply) => {
+    const body = createProjectSchema.safeParse(request.body);
+    if (!body.success) return reply.code(400).send({ error: 'Dados inválidos.' });
+    const input = body.data;
+    let root: string;
+    let name: string;
+    let origin: ProjectOrigin;
+    if (input.kind === 'pasta') {
+      let info = await inspectProject(input.path);
+      if ('error' in info && input.init) {
+        const made = await initRepo(input.path);
+        if ('error' in made) return reply.code(400).send({ error: made.error });
+        if (made.warning) return reply.code(400).send({ error: made.warning });
+        info = await inspectProject(made.root);
+      }
+      if ('error' in info) return reply.code(400).send({ error: info.error });
+      root = info.root;
+      name = info.name;
+      origin = 'pasta';
+    } else if (input.kind === 'novo') {
+      const made = await createEmptyProject(projectsHome(), input.name);
+      if ('error' in made) return reply.code(400).send({ error: made.error });
+      root = made.root;
+      name = input.name;
+      origin = 'novo';
+    } else {
+      const made = await cloneProject(input.url, projectsHome(), input.name);
+      if ('error' in made) return reply.code(400).send({ error: made.error });
+      root = made.root;
+      name = made.name;
+      origin = 'github';
+    }
+    return reply.code(201).send(await store.createProject(LOCAL_ACTOR, { name, path: root, origin }));
+  });
+
+  // Cópias arrastadas chegando: arquivo por arquivo, numa pasta de espera.
+  const imports = new Map<string, { dir: string; name: string; files: number; bytes: number; skipped: number; refused: string[] }>();
+  app.addHook('onReady', async () => {
+    // Cópia que ficou pela metade quando o forge fechou não tem volta.
+    await cleanImports(projectsHome());
+  });
+
+  app.post('/api/projects/import', async (request, reply) => {
+    const body = importStartSchema.safeParse(request.body);
+    if (!body.success) return reply.code(400).send({ error: 'Dê um nome ao projeto.' });
+    const session = await startImport(projectsHome());
+    imports.set(session.id, { dir: session.dir, name: body.data.name, files: 0, bytes: 0, skipped: 0, refused: [] });
+    return reply.code(201).send({ id: session.id });
+  });
+
+  app.put<{ Params: { id: string }; Querystring: { path?: string } }>(
+    '/api/projects/import/:id',
+    { bodyLimit: MAX_IMPORT_FILE_BYTES },
+    async (request, reply) => {
+      const session = imports.get(request.params.id);
+      if (!session) return reply.code(404).send({ error: 'Essa cópia não está mais aberta. Arraste a pasta de novo.' });
+      const bytes = Buffer.isBuffer(request.body) ? request.body : Buffer.alloc(0);
+      if (session.files >= MAX_IMPORT_FILES) {
+        return reply.code(413).send({ error: `A pasta tem mais de ${MAX_IMPORT_FILES.toLocaleString('pt-BR')} arquivos. Escolha a pasta do código, sem dependências.` });
+      }
+      if (session.bytes + bytes.length > MAX_IMPORT_BYTES) {
+        return reply.code(413).send({ error: 'A pasta passa de 1 GB. Escolha a pasta do código, sem arquivos pesados como vídeos e builds.' });
+      }
+      const result = await receiveImportFile(session.dir, request.query.path ?? '', bytes);
+      if ('error' in result) {
+        session.refused.push(result.error);
+        return { ok: false, error: result.error };
+      }
+      if ('skipped' in result) {
+        session.skipped += 1;
+        return { ok: true, skipped: true };
+      }
+      session.files += 1;
+      session.bytes += bytes.length;
+      return { ok: true };
+    },
+  );
+
+  app.post<{ Params: { id: string } }>('/api/projects/import/:id/finish', async (request, reply) => {
+    const session = imports.get(request.params.id);
+    if (!session) return reply.code(404).send({ error: 'Essa cópia não está mais aberta. Arraste a pasta de novo.' });
+    imports.delete(request.params.id);
+    const made = await finishImport(session.dir, projectsHome(), session.name);
+    if ('error' in made) return reply.code(400).send({ error: made.error });
+    const project = await store.createProject(LOCAL_ACTOR, { name: session.name, path: made.root, origin: 'copia' });
+    return reply.code(201).send({ project, files: session.files, skipped: session.skipped, refused: session.refused.slice(0, 20) });
+  });
+
+  app.get<{ Params: { id: string } }>('/api/projects/:id', async (request, reply) => {
+    const overview = await projectOverview(request.params.id);
+    if (!overview) return reply.code(404).send({ error: 'Projeto não encontrado.' });
+    return overview;
+  });
+
+  /**
+   * Renomeia, e liga (com um comando) ou desliga (vazio) a verificação antes da revisão.
+   * Quem liga é sempre o usuário: a verificação executa o código que a equipe escreveu.
+   */
+  app.patch<{ Params: { id: string } }>('/api/projects/:id', async (request, reply) => {
+    const body = updateProjectSchema.safeParse(request.body);
+    if (!body.success) return reply.code(400).send({ error: 'Dados inválidos.' });
+    if (!(await store.getProject(LOCAL_ACTOR, request.params.id))) return reply.code(404).send({ error: 'Projeto não encontrado.' });
+    await store.updateProject(LOCAL_ACTOR, request.params.id, {
+      name: body.data.name,
+      checkCommand: body.data.checkCommand === undefined ? undefined : body.data.checkCommand || null,
+    });
+    return projectOverview(request.params.id);
+  });
+
+  /** Tira o projeto do forge. A pasta e as branches ficam onde estão. */
+  app.delete<{ Params: { id: string } }>('/api/projects/:id', async (request, reply) => {
+    if (!(await store.getProject(LOCAL_ACTOR, request.params.id))) return reply.code(404).send({ error: 'Projeto não encontrado.' });
+    await store.deleteProject(LOCAL_ACTOR, request.params.id);
+    return { ok: true };
+  });
+
+  app.post<{ Params: { id: string } }>('/api/projects/:id/open-folder', async (request, reply) => {
+    const project = await store.getProject(LOCAL_ACTOR, request.params.id);
+    if (!project) return reply.code(404).send({ error: 'Projeto não encontrado.' });
+    openFolder(project.path);
+    return { ok: true };
+  });
+
   /** A memória como está na pasta agora, mais o que espera a próxima entrega. */
-  app.get('/api/memory', async (_request, reply) => {
-    const project = await activeProject();
-    if (!project || 'error' in project.info) return reply.code(409).send({ error: 'Escolha uma pasta de projeto acessível.' });
-    const text = await readMemoryFile(project.info.root);
-    const pending = await store.listPendingMemory(LOCAL_ACTOR, project.info.root);
+  app.get<{ Params: { id: string } }>('/api/projects/:id/memory', async (request, reply) => {
+    const found = await usableProject(request.params.id, reply);
+    if (!found) return;
+    const text = await readMemoryFile(found.info.root);
+    const pending = await store.listPendingMemory(LOCAL_ACTOR, found.info.root);
     const view: MemoryView = {
       exists: text !== null,
       text: text ?? '',
@@ -483,10 +723,12 @@ export async function buildApp(options: AppOptions): Promise<FastifyInstance> {
   });
 
   /** Grava a memória agora, numa branch só dela. */
-  app.post('/api/memory/save', async (_request, reply) => {
+  app.post<{ Params: { id: string } }>('/api/projects/:id/memory/save', async (request, reply) => {
+    const found = await usableProject(request.params.id, reply);
+    if (!found) return;
     try {
-      const result = await saveMemoryNow();
-      return { ...result, settings: await settingsSnapshot() };
+      const result = await saveMemoryNow(found.project, found.info);
+      return { ...result, overview: await projectOverview(found.project.id) };
     } catch (error) {
       return reply.code(500).send({ error: `Não foi possível gravar a memória: ${error instanceof Error ? error.message : String(error)}` });
     }
@@ -496,12 +738,14 @@ export async function buildApp(options: AppOptions): Promise<FastifyInstance> {
    * Monta o mapa: uma frase para cada pasta que ainda não tem, escrita por uma IA grátis,
    * gravada numa branch só da memória.
    */
-  app.post('/api/memory/map', async (_request, reply) => {
+  app.post<{ Params: { id: string } }>('/api/projects/:id/memory/map', async (request, reply) => {
+    const found = await usableProject(request.params.id, reply);
+    if (!found) return;
     const plan = await currentPlan();
     const team = plan ? await workersFor(plan) : [];
     if (team.length === 0) return reply.code(409).send({ error: 'Conecte o Groq ou o Gemini: são eles que escrevem o mapa, de graça.' });
     try {
-      const result = await saveMemoryNow(async (memory, info) => {
+      const result = await saveMemoryNow(found.project, found.info, async (memory, info) => {
         const missing = (await projectMap(info.root, memory))
           .filter((f) => !f.description)
           .sort((a, b) => b.files - a.files)
@@ -515,29 +759,100 @@ export async function buildApp(options: AppOptions): Promise<FastifyInstance> {
             : `Nenhuma pasta foi descrita agora. ${done.problem ?? 'As IAs grátis não responderam.'}`;
         return { memory: next, note, skip: added === 0 };
       });
-      return { ...result, settings: await settingsSnapshot() };
+      return { ...result, overview: await projectOverview(found.project.id) };
     } catch (error) {
       return reply.code(500).send({ error: `Não foi possível montar o mapa: ${error instanceof Error ? error.message : String(error)}` });
     }
   });
 
-  /** Respostas do Inteligente nos últimos 30 dias, com e sem memória. */
-  app.get('/api/metrics', async () => {
+  /** Respostas do Inteligente neste projeto nos últimos 30 dias, com e sem memória. */
+  app.get<{ Params: { id: string } }>('/api/projects/:id/metrics', async (request, reply) => {
+    if (!(await store.getProject(LOCAL_ACTOR, request.params.id))) return reply.code(404).send({ error: 'Projeto não encontrado.' });
     const since = Date.now() - 30 * 24 * 60 * 60 * 1000;
-    const summary: MemoryMetrics = { since, ...(await store.metricsSummary(LOCAL_ACTOR, since)) };
+    const summary: MemoryMetrics = { since, ...(await store.metricsSummary(LOCAL_ACTOR, since, request.params.id)) };
     return summary;
   });
 
-  /**
-   * Liga (com um comando) ou desliga (vazio) a verificação antes da revisão.
-   * Quem liga é sempre o usuário: a verificação executa o código que a equipe escreveu.
-   */
-  app.put('/api/project/check', async (request, reply) => {
-    const body = projectCheckSchema.safeParse(request.body);
-    if (!body.success) return reply.code(400).send({ error: 'Dados inválidos.' });
-    if (!(await store.getProjectPath(LOCAL_ACTOR))) return reply.code(409).send({ error: 'Escolha a pasta do projeto primeiro.' });
-    await store.saveCheckCommand(LOCAL_ACTOR, body.data.command || null);
-    return settingsSnapshot();
+  /** O histórico do projeto, em dia com o que aconteceu no repositório. */
+  app.get<{ Params: { id: string } }>('/api/projects/:id/operations', async (request, reply) => {
+    const found = await projectById(request.params.id);
+    if (!found) return reply.code(404).send({ error: 'Projeto não encontrado.' });
+    if (!('error' in found.info)) await reconcile(found.project, found.info.root);
+    return (await store.listOperations(LOCAL_ACTOR, found.project.id)).map(operationView);
+  });
+
+  async function operationOf(projectId: string, opId: string, reply: FastifyReply) {
+    const found = await usableProject(projectId, reply);
+    if (!found) return null;
+    const op = await store.getOperation(LOCAL_ACTOR, opId);
+    if (!op || op.projectId !== found.project.id) {
+      void reply.code(404).send({ error: 'Essa entrega não existe neste projeto.' });
+      return null;
+    }
+    return { ...found, op };
+  }
+
+  const opResult = async (projectId: string, opId: string) => ({
+    operation: operationView((await store.getOperation(LOCAL_ACTOR, opId))!),
+    overview: await projectOverview(projectId),
+  });
+
+  app.get<{ Params: { id: string; op: string } }>('/api/projects/:id/operations/:op/diff', async (request, reply) => {
+    const found = await operationOf(request.params.id, request.params.op, reply);
+    if (!found) return;
+    const { op, info } = found;
+    const tip = op.tip ?? (op.branch ? await branchTip(info.root, op.branch) : null);
+    const base = op.base ?? (tip ? await mergeBase(info.root, tip) : null);
+    if (!base || !tip) return reply.code(409).send({ error: 'Os commits dessa entrega não estão mais no repositório.' });
+    const diff: OperationDiff = await deliveryDiff(info.root, base, tip);
+    return diff;
+  });
+
+  /** Aplica a entrega na branch atual do usuário: um merge, só com a pasta limpa. */
+  app.post<{ Params: { id: string; op: string } }>('/api/projects/:id/operations/:op/apply', async (request, reply) => {
+    const found = await operationOf(request.params.id, request.params.op, reply);
+    if (!found) return;
+    const { op, info } = found;
+    if (op.status !== 'aguardando' || !op.branch) return reply.code(409).send({ error: `Essa entrega já foi ${op.status}.` });
+    const result = await applyDelivery(info.root, op.branch, `VibeForge: aplicar "${op.title}"`);
+    if ('error' in result) {
+      if (result.already) await store.updateOperation(LOCAL_ACTOR, op.id, { status: 'aplicada', note: 'Já estava no projeto.' });
+      return reply.code(409).send({ error: result.error, conflicts: result.conflicts ?? [] });
+    }
+    await store.updateOperation(LOCAL_ACTOR, op.id, {
+      status: 'aplicada',
+      target: result.target,
+      tip: result.tip,
+      mergeCommit: result.mergeCommit,
+      note: `Aplicada na ${result.target}.`,
+    });
+    return opResult(found.project.id, op.id);
+  });
+
+  /** Desfaz uma aplicação feita pelo forge, com um commit que inverte o merge. */
+  app.post<{ Params: { id: string; op: string } }>('/api/projects/:id/operations/:op/undo', async (request, reply) => {
+    const found = await operationOf(request.params.id, request.params.op, reply);
+    if (!found) return;
+    const { op, info } = found;
+    if (op.status !== 'aplicada' || !op.mergeCommit) {
+      return reply.code(409).send({ error: 'Só dá para desfazer uma entrega aplicada pelo VibeForge.' });
+    }
+    const result = await undoDelivery(info.root, op.mergeCommit, `VibeForge: desfazer "${op.title}"`);
+    if ('error' in result) return reply.code(409).send({ error: result.error });
+    await store.updateOperation(LOCAL_ACTOR, op.id, { status: 'desfeita', revertCommit: result.revertCommit, note: 'Desfeita: um commit inverteu a aplicação.' });
+    return opResult(found.project.id, op.id);
+  });
+
+  /** Joga fora uma entrega que o usuário não quer: apaga a branch. */
+  app.post<{ Params: { id: string; op: string } }>('/api/projects/:id/operations/:op/discard', async (request, reply) => {
+    const found = await operationOf(request.params.id, request.params.op, reply);
+    if (!found) return;
+    const { op, info } = found;
+    if (op.status !== 'aguardando') return reply.code(409).send({ error: `Essa entrega já foi ${op.status}.` });
+    const result = op.branch ? await discardBranch(info.root, op.branch) : ({ ok: true } as const);
+    if ('error' in result) return reply.code(409).send({ error: result.error });
+    await store.updateOperation(LOCAL_ACTOR, op.id, { status: 'descartada', note: 'Descartada: a branch foi apagada.' });
+    return opResult(found.project.id, op.id);
   });
 
   /**
@@ -586,32 +901,6 @@ export async function buildApp(options: AppOptions): Promise<FastifyInstance> {
     const here = await inspectProject(listing.path);
     const view: FolderListing = { ...listing, isRepo: !('error' in here) };
     return view;
-  });
-
-  /** Cria o repositório git numa pasta que ainda não tem, e já deixa ela como projeto. */
-  app.post('/api/project/init', async (request, reply) => {
-    const body = initRepoSchema.safeParse(request.body);
-    if (!body.success) return reply.code(400).send({ error: 'Dados inválidos.' });
-    const result = await initRepo(body.data.path, { gitignore: body.data.gitignore });
-    if ('error' in result) return reply.code(400).send({ error: result.error });
-    // Só vira o projeto ativo quando dá para usar de verdade (precisa de um commit).
-    const usable = await inspectProject(result.root);
-    if (!('error' in usable)) await store.saveProjectPath(LOCAL_ACTOR, usable.root);
-    return { ...result, settings: await settingsSnapshot() };
-  });
-
-  /** Escolhe (ou desliga, com caminho vazio) a pasta em que a equipe trabalha. */
-  app.put('/api/project', async (request, reply) => {
-    const body = projectSchema.safeParse(request.body);
-    if (!body.success) return reply.code(400).send({ error: 'Dados inválidos.' });
-    if (!body.data.path) {
-      await store.saveProjectPath(LOCAL_ACTOR, null);
-      return settingsSnapshot();
-    }
-    const info = await inspectProject(body.data.path);
-    if ('error' in info) return reply.code(400).send({ error: info.error });
-    await store.saveProjectPath(LOCAL_ACTOR, info.root);
-    return settingsSnapshot();
   });
 
   app.put<{ Params: { id: string } }>('/api/providers/:id', async (request, reply) => {
@@ -714,7 +1003,20 @@ export async function buildApp(options: AppOptions): Promise<FastifyInstance> {
   app.post('/api/conversations', async (request, reply) => {
     const body = createConversationSchema.safeParse(request.body ?? {});
     if (!body.success) return reply.code(400).send({ error: 'Dados inválidos.' });
-    return reply.code(201).send(await store.createConversation(LOCAL_ACTOR, body.data.title || undefined));
+    const projectId = body.data.projectId ?? null;
+    if (projectId && !(await store.getProject(LOCAL_ACTOR, projectId))) return reply.code(404).send({ error: 'Projeto não encontrado.' });
+    return reply.code(201).send(await store.createConversation(LOCAL_ACTOR, body.data.title || undefined, projectId));
+  });
+
+  /** Leva a sessão para outro projeto, ou deixa ela solta. */
+  app.patch<{ Params: { id: string } }>('/api/conversations/:id', async (request, reply) => {
+    const body = moveConversationSchema.safeParse(request.body);
+    if (!body.success) return reply.code(400).send({ error: 'Dados inválidos.' });
+    if (!(await store.getConversation(LOCAL_ACTOR, request.params.id))) return reply.code(404).send({ error: 'Conversa não encontrada.' });
+    if (!(await store.moveConversation(LOCAL_ACTOR, request.params.id, body.data.projectId))) {
+      return reply.code(404).send({ error: 'Projeto não encontrado.' });
+    }
+    return store.getConversation(LOCAL_ACTOR, request.params.id);
   });
 
   app.get<{ Params: { id: string } }>('/api/conversations/:id/messages', async (request, reply) => {
@@ -744,6 +1046,8 @@ export async function buildApp(options: AppOptions): Promise<FastifyInstance> {
     reply: FastifyReply,
     args: {
       conversationId: string;
+      /** O projeto da sessão: é nele que o Inteligente lê e a equipe escreve. */
+      projectId: string | null;
       history: ChatMessage[];
       question: string;
       mode: RoutingMode;
@@ -842,7 +1146,7 @@ export async function buildApp(options: AppOptions): Promise<FastifyInstance> {
     let smart: SmartContext | null = null;
     const loadSmart = async (): Promise<SmartContext> => {
       if (smart) return smart;
-      const project = await activeProject();
+      const project = await projectById(args.projectId);
       const workspace = project && !('error' in project.info) ? project.info : null;
       if (project && 'error' in project.info) {
         send({ type: 'notice', message: `O projeto não está acessível (${project.info.error}). A equipe responde só no chat.` });
@@ -1001,7 +1305,7 @@ export async function buildApp(options: AppOptions): Promise<FastifyInstance> {
             let check: CheckSummary | null = null;
             const refused: string[] = [];
             const deleted = new Set<string>();
-            const command = run ? ((await store.getProject(LOCAL_ACTOR))?.checkCommand ?? null) : null;
+            const command = run && args.projectId ? ((await store.getProject(LOCAL_ACTOR, args.projectId))?.checkCommand ?? null) : null;
             if (run && merged) {
               bench = await Workbench.open({
                 root: run.info.root,
@@ -1038,6 +1342,8 @@ export async function buildApp(options: AppOptions): Promise<FastifyInstance> {
 
             if (bench && run && start) {
               delivery = await finishDelivery({
+                projectId: args.projectId!,
+                conversationId: args.conversationId,
                 bench,
                 team: ctx.team,
                 signal: abort.signal,
@@ -1082,6 +1388,7 @@ export async function buildApp(options: AppOptions): Promise<FastifyInstance> {
       });
       const sentTurns = turns.slice(candidate.tier === 'fast' ? -FAST_HISTORY_LIMIT : -HISTORY_LIMIT);
       await store.recordMetrics(LOCAL_ACTOR, {
+        projectId: args.projectId,
         messageId: message.id,
         tier: candidate.tier,
         memoryChars: candidate.tier === 'fast' ? 0 : (smartIfLoaded()?.context.length ?? 0),
@@ -1305,6 +1612,8 @@ export async function buildApp(options: AppOptions): Promise<FastifyInstance> {
    * branch nova. Devolve o texto que vai no fim da resposta.
    */
   async function finishDelivery(options: {
+    projectId: string;
+    conversationId: string;
     bench: Workbench;
     team: Worker[];
     signal: AbortSignal;
@@ -1360,7 +1669,7 @@ export async function buildApp(options: AppOptions): Promise<FastifyInstance> {
       const verification = !check
         ? options.command
           ? ''
-          : '\n\nA verificação está desligada. Ligue em Configurações → Projeto para a equipe testar antes de entregar.'
+          : '\n\nA verificação está desligada. Ligue na tela do projeto para a equipe testar antes de entregar.'
         : check.ok
           ? `\n\n**Verificação passou** (\`${check.command}\`)${check.repairs > 0 ? `, depois de ${check.repairs} ${check.repairs === 1 ? 'conserto' : 'consertos'} da equipe` : ''}.`
           : `\n\n**A verificação falhou** (\`${check.command}\`). Confira antes do merge:\n\n\`\`\`text\n${check.output.slice(-1500)}\n\`\`\``;
@@ -1379,15 +1688,27 @@ export async function buildApp(options: AppOptions): Promise<FastifyInstance> {
           review: options.reviewText,
         },
       });
+      // A entrega entra no histórico do projeto, onde dá para ver, aplicar ou descartar.
+      await store.addOperation(LOCAL_ACTOR, {
+        projectId: options.projectId,
+        conversationId: options.conversationId,
+        kind: 'entrega',
+        title,
+        branch: done.branch,
+        base: done.base,
+        tip: (await branchTip(project.root, done.branch)) ?? done.commit,
+        files: done.changed.length,
+        check: check ? (check.ok ? 'passou' : 'falhou') : null,
+      });
       const bring =
         options.snapshotFiles > 0
-          ? `A branch começa com uma cópia ${options.snapshotFiles === 1 ? 'da sua mudança sem commit' : `das suas ${options.snapshotFiles} mudanças sem commit`}. Para trazer: faça o commit ${options.snapshotFiles === 1 ? 'dela' : 'delas'} e depois \`git merge ${done.branch}\`. Como a branch já tem essas mudanças, elas não entram em conflito com elas mesmas.`
-          : `Para conferir: \`git diff ${project.branch}...${done.branch}\`. Para trazer: \`git merge ${done.branch}\`.`;
+          ? `A branch começa com uma cópia ${options.snapshotFiles === 1 ? 'da sua mudança sem commit' : `das suas ${options.snapshotFiles} mudanças sem commit`}: faça o commit ${options.snapshotFiles === 1 ? 'dela' : 'delas'} antes de aplicar. Como a branch já tem essas mudanças, elas não entram em conflito com elas mesmas.`
+          : '';
       return `---
 **Entregue na branch \`${done.branch}\`**. ${done.changed.length} ${done.changed.length === 1 ? 'arquivo mudou' : 'arquivos mudaram'}:
 ${list}${more}${refused}${verification}
 
-A sua pasta e a branch \`${project.branch}\` não foram alteradas. ${bring}${memoryNote ? `\n\n${memoryNote}` : ''}`;
+A sua pasta e a branch \`${project.branch}\` não foram alteradas. Para trazer o trabalho, abra a tela do projeto, em **Entregas**: dá para ver as mudanças, **Aplicar** ou **Descartar**.${bring ? ` ${bring}` : ''}${memoryNote ? `\n\n${memoryNote}` : ''}`;
     } catch (error) {
       app.log.warn('falha ao entregar na branch');
       return `**Não foi possível criar a branch:** ${error instanceof Error ? error.message : String(error)}. Os arquivos estão na resposta acima.`;
@@ -1542,18 +1863,15 @@ A sua pasta e a branch \`${project.branch}\` não foram alteradas. ${bring}${mem
 
   /** Grava a memória agora, numa branch só dela, sem esperar uma entrega da equipe. */
   async function saveMemoryNow(
+    project: Project,
+    info: ProjectInfo,
     transform?: (memory: Memory, project: ProjectInfo) => Promise<{ memory: Memory; note: string; skip?: boolean }>,
   ): Promise<{ branch: string | null; message: string }> {
-    const project = await activeProject();
-    if (!project || 'error' in project.info) {
-      return { branch: null, message: 'Escolha uma pasta de projeto acessível em Configurações → Projeto.' };
-    }
-    const info = project.info;
     const ctx = await loadMemory(info);
     let note = '';
     if (transform) {
       const result = await transform(ctx.memory, info);
-      // Nada mudou: não vale criar uma branch para o usuário mesclar à toa.
+      // Nada mudou: não vale criar uma branch para o usuário aplicar à toa.
       if (result.skip) return { branch: null, message: result.note };
       ctx.memory = result.memory;
       note = result.note;
@@ -1571,9 +1889,18 @@ A sua pasta e a branch \`${project.branch}\` não foram alteradas. ${bring}${mem
       const done = await bench.commit('VibeForge: memória do projeto');
       if (!done) return { branch: null, message: note || 'A memória já está gravada como está.' };
       await store.clearPendingMemory(LOCAL_ACTOR, pending.map((p) => p.id));
+      await store.addOperation(LOCAL_ACTOR, {
+        projectId: project.id,
+        kind: 'memoria',
+        title: transform ? 'Mapa do projeto' : 'Memória do projeto',
+        branch: done.branch,
+        base: done.base,
+        tip: done.commit,
+        files: done.changed.length,
+      });
       return {
         branch: done.branch,
-        message: `${note ? `${note} ` : ''}Memória gravada na branch ${done.branch}. Faça o merge para ela entrar no projeto.`,
+        message: `${note ? `${note} ` : ''}Memória gravada numa branch à parte. Aplique em Entregas para ela entrar no projeto.`,
       };
     } finally {
       await bench.close();
@@ -1581,18 +1908,19 @@ A sua pasta e a branch \`${project.branch}\` não foram alteradas. ${bring}${mem
   }
 
   /** "Lembra que..." e "esquece...": o VibeForge mesmo responde, sem gastar nenhuma IA. */
-  async function memoryReply(command: { kind: 'remember' | 'forget'; content: string }): Promise<string> {
-    const project = await activeProject();
-    if (!project || 'error' in project.info) {
-      return 'Para eu guardar memória, escolha a pasta do projeto em Configurações → Projeto. A memória fica num arquivo dentro dele, `.vibeforge/memoria.md`, que você pode ler e editar.';
+  async function memoryReply(command: { kind: 'remember' | 'forget'; content: string }, projectId: string | null): Promise<string> {
+    const project = await projectById(projectId);
+    if (!project) {
+      return 'Esta conversa não está em nenhum projeto, então não tenho onde guardar. Abra uma sessão dentro de um projeto (ou mova esta para um) e peça de novo. A memória fica num arquivo dentro dele, `.vibeforge/memoria.md`, que você pode ler e editar.';
     }
+    if ('error' in project.info) return `Não consegui abrir a pasta do projeto: ${project.info.error}`;
     const ctx = await loadMemory(project.info);
     if (command.kind === 'remember') {
       const result = remember(ctx.memory, command.content, today());
       const entry = result.added[0];
       if (!entry) return `Não anotei: ${result.refused[0] ?? 'não entendi o que anotar'}.`;
       await store.addPendingMemory(LOCAL_ACTOR, project.info.root, 'remember', entry.text);
-      return `Anotado como fixo: “${entry.text}”. Já vale a partir da próxima resposta. Vai para \`${MEMORY_PATH}\` na próxima entrega da equipe, ou agora, em Configurações → Projeto → Salvar memória agora.`;
+      return `Anotado como fixo: “${entry.text}”. Já vale a partir da próxima resposta. Vai para \`${MEMORY_PATH}\` na próxima entrega da equipe, ou agora, na tela do projeto → Salvar memória agora.`;
     }
     const result = forget(ctx.memory, command.content);
     const entry = result.removed[0];
@@ -1732,7 +2060,7 @@ A sua pasta e a branch \`${project.branch}\` não foram alteradas. ${bring}${mem
       await respondLocally(reply, {
         conversationId: conversation.id,
         userMessage,
-        text: await memoryReply(command),
+        text: await memoryReply(command, conversation.projectId),
         reason: 'memória do projeto, sem IA',
       });
       return;
@@ -1756,8 +2084,10 @@ A sua pasta e a branch \`${project.branch}\` não foram alteradas. ${bring}${mem
       await store.renameConversation(LOCAL_ACTOR, conversation.id, titleFrom(title));
     }
     const history = await store.listMessages(LOCAL_ACTOR, conversation.id);
+    if (conversation.projectId) await store.touchProject(LOCAL_ACTOR, conversation.projectId);
     await respond(request, reply, {
       conversationId: conversation.id,
+      projectId: conversation.projectId,
       history,
       question: text,
       mode: body.data.mode,
@@ -1784,6 +2114,7 @@ A sua pasta e a branch \`${project.branch}\` não foram alteradas. ${bring}${mem
     if (last.role === 'user') {
       await respond(request, reply, {
         conversationId: conversation.id,
+        projectId: conversation.projectId,
         history: messages,
         question: last.content,
         mode: body.data.mode,
@@ -1803,6 +2134,7 @@ A sua pasta e a branch \`${project.branch}\` não foram alteradas. ${bring}${mem
     await store.markRegenerated(LOCAL_ACTOR, last.id);
     await respond(request, reply, {
       conversationId: conversation.id,
+      projectId: conversation.projectId,
       history: messages.slice(0, -1),
       question: question.content,
       mode: body.data.mode,
