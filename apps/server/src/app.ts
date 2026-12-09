@@ -814,22 +814,61 @@ export async function buildApp(options: AppOptions): Promise<FastifyInstance> {
     // O que o modelo lê. Na revisão da equipe, a última pergunta vira o pedido de revisão.
     let turns = allTurns;
 
-    // Projeto escolhido e acessível: o inteligente pode ler e a equipe pode escrever (numa branch nova).
-    const project = decision.tier === 'smart' ? await activeProject() : null;
-    const workspace = project && !('error' in project.info) ? project.info : null;
-    if (project && 'error' in project.info) {
-      send({ type: 'notice', message: `O projeto não está acessível (${project.info.error}). A equipe responde só no chat.` });
-    }
+    // O time que aparece nos papéis. Os executores entram quando o inteligente carrega o contexto.
+    const roster = {
+      // O Rápido alterna entre as gratuitas: todas aparecem.
+      fast: (() => {
+        const pool = plan.fast.filter((c) => c.tier === 'fast' && !c.paid && !c.local).map((c) => c.label);
+        if (pool.length > 1) return `${pool.join(' e ')}, alternando`;
+        return pool[0] ?? plan.fast.find((c) => c.tier === 'fast')?.label ?? null;
+      })(),
+      smart: plan.smart[0]?.label ?? null,
+      workers: [] as string[],
+    };
 
-    // A memória vai só para o Inteligente (e para os executores, cada um com a sua parte). O Rápido não recebe.
-    const memoryCtx = workspace ? await loadMemory(workspace) : null;
-    const smartMemory = memoryCtx
-      ? selectMemory(memoryCtx.memory, { query: args.question, budget: SMART_MEMORY_BUDGET, audience: 'smart', stale: memoryCtx.stale })
-      : null;
-    // O mapa diz onde cada coisa mora: o Inteligente abre só o que precisa, em vez de explorar o projeto.
-    const mapText = workspace && memoryCtx ? selectMap(await projectMap(workspace.root, memoryCtx.memory), args.question, MAP_BUDGET) : '';
-    const context = [smartMemory?.text, mapText].filter(Boolean).join('\n\n');
-    const systemPrompt = context ? `${SYSTEM_PROMPT}\n\n${context}` : SYSTEM_PROMPT;
+    /**
+     * Projeto, memória, mapa e equipe: só o inteligente usa, e carregar custa leitura de disco.
+     * Fica preguiçoso porque na triagem a escalada vem depois — o rápido responde primeiro e só
+     * então pede ajuda. Antes disso o inteligente entrava sem o projeto, e dizia que não via os arquivos.
+     */
+    interface SmartContext {
+      workspace: ProjectInfo | null;
+      memory: MemoryContext | null;
+      team: Worker[];
+      context: string;
+      system: string;
+      division?: string;
+    }
+    let smart: SmartContext | null = null;
+    const loadSmart = async (): Promise<SmartContext> => {
+      if (smart) return smart;
+      const project = await activeProject();
+      const workspace = project && !('error' in project.info) ? project.info : null;
+      if (project && 'error' in project.info) {
+        send({ type: 'notice', message: `O projeto não está acessível (${project.info.error}). A equipe responde só no chat.` });
+      }
+      // A memória vai só para o Inteligente (e para os executores, cada um com a sua parte). O Rápido não recebe.
+      const memory = workspace ? await loadMemory(workspace) : null;
+      const picked = memory
+        ? selectMemory(memory.memory, { query: args.question, budget: SMART_MEMORY_BUDGET, audience: 'smart', stale: memory.stale })
+        : null;
+      // O mapa diz onde cada coisa mora: o Inteligente abre só o que precisa, em vez de explorar o projeto.
+      const mapText = workspace && memory ? selectMap(await projectMap(workspace.root, memory.memory), args.question, MAP_BUDGET) : '';
+      const context = [picked?.text, mapText].filter(Boolean).join('\n\n');
+      const team = await workersFor(plan);
+      const brief = workspace ? { name: workspace.name, files: await listWorkingFiles(workspace.root) } : undefined;
+      smart = {
+        workspace,
+        memory,
+        team,
+        context,
+        system: `${context ? `${SYSTEM_PROMPT}\n\n${context}` : SYSTEM_PROMPT}\n\n${rolePrompt('smart', { ...roster, workers: team.map((w) => w.label) })}`,
+        // A divisão só é oferecida ao inteligente, e só quando há alguém para executar.
+        division: team.length > 0 ? divisionInstructions(team.map((w) => w.label), undefined, brief) : undefined,
+      };
+      return smart;
+    };
+
     let projectReads = 0;
     let pieceCount = 0;
     let piecePromptChars = 0;
@@ -851,6 +890,8 @@ export async function buildApp(options: AppOptions): Promise<FastifyInstance> {
 
     const streamFor = async function* (candidate: Candidate, req: StreamRequest) {
       if (isLocalProvider(candidate.provider)) {
+        // O rápido não lê o projeto: ler arquivos custa tempo, e ele existe para responder na hora.
+        const dir = candidate.tier === 'fast' ? undefined : (await loadSmart()).workspace?.root;
         // O programa de assinatura não recebe a imagem no texto: recebe o caminho e a abre com a ferramenta de leitura.
         const local = turns.slice(-HISTORY_LIMIT).map((turn) =>
           turn.images && turn.images.length > 0
@@ -870,8 +911,7 @@ export async function buildApp(options: AppOptions): Promise<FastifyInstance> {
           readDirs: imagePaths.length > 0 ? [uploadsFolder()] : undefined,
           images: imagePaths.length > 0 ? imagePaths : undefined,
           signal: req.signal,
-          // O rápido não lê o projeto: ler arquivos custa tempo, e ele existe para responder na hora.
-          projectDir: workspace && candidate.tier !== 'fast' ? workspace.root : undefined,
+          projectDir: dir,
           onToolUse: (name) => {
             if (name === 'Read' || name === 'Glob' || name === 'Grep') projectReads += 1;
           },
@@ -918,19 +958,9 @@ export async function buildApp(options: AppOptions): Promise<FastifyInstance> {
       return step.value;
     };
 
-    const roster = {
-      // O Rápido alterna entre as gratuitas: todas aparecem.
-      fast: (() => {
-        const pool = plan.fast.filter((c) => c.tier === 'fast' && !c.paid && !c.local).map((c) => c.label);
-        if (pool.length > 1) return `${pool.join(' e ')}, alternando`;
-        return pool[0] ?? plan.fast.find((c) => c.tier === 'fast')?.label ?? null;
-      })(),
-      smart: plan.smart[0]?.label ?? null,
-      workers: decision.tier === 'smart' ? (await workersFor(plan)).map((w) => w.label) : [],
-    };
     const base = {
       plan,
-      systemPrompt: `${systemPrompt}\n\n${rolePrompt('smart', roster)}`,
+      systemPrompt: async () => (await loadSmart()).system,
       fastSystemPrompt: `${FAST_SYSTEM_PROMPT}\n${rolePrompt('fast', roster)}`,
       signal: abort.signal,
       cooldowns,
@@ -940,11 +970,7 @@ export async function buildApp(options: AppOptions): Promise<FastifyInstance> {
     };
 
     try {
-      // A divisão só é oferecida ao inteligente, e só quando há alguém para executar.
-      const team = decision.tier === 'smart' ? await workersFor(plan) : [];
-      const brief = workspace ? { name: workspace.name, files: await listWorkingFiles(workspace.root) } : undefined;
-      const division = team.length > 0 ? divisionInstructions(team.map((w) => w.label), undefined, brief) : undefined;
-      let result = await drive(runRoutedChat({ ...base, decision, division }));
+      let result = await drive(runRoutedChat({ ...base, decision, division: async () => (await loadSmart()).division }));
       let routeReason = result.reason;
       let delivery = '';
 
@@ -958,9 +984,10 @@ export async function buildApp(options: AppOptions): Promise<FastifyInstance> {
           result = await drive(runRoutedChat({ ...base, decision }));
           routeReason = result.reason;
         } else {
-          const start = workspace ? await startingPoint(workspace, send) : null;
-          const run = workspace && start ? { info: workspace, base: start.base, memory: memoryCtx } : null;
-          const results = await runTeam(pieces, team, send, abort.signal, run);
+          const ctx = await loadSmart();
+          const start = ctx.workspace ? await startingPoint(ctx.workspace, send) : null;
+          const run = ctx.workspace && start ? { info: ctx.workspace, base: start.base, memory: ctx.memory } : null;
+          const results = await runTeam(pieces, ctx.team, send, abort.signal, run);
           pieceCount = pieces.length;
           piecePromptChars = Math.round(pieces.reduce((sum, p) => sum + p.prompt.length, 0) / pieces.length);
           const finished = results.filter((r) => r.output).length;
@@ -984,7 +1011,7 @@ export async function buildApp(options: AppOptions): Promise<FastifyInstance> {
               refused.push(...applied.refused);
               applied.deleted.forEach((d) => deleted.add(d));
               if (command && (await bench.changed()).length > 0) {
-                check = await verifyAndRepair(bench, command, team, send, abort.signal, deleted);
+                check = await verifyAndRepair(bench, command, ctx.team, send, abort.signal, deleted);
               }
             }
 
@@ -1010,9 +1037,9 @@ export async function buildApp(options: AppOptions): Promise<FastifyInstance> {
             if (bench && run && start) {
               delivery = await finishDelivery({
                 bench,
-                team,
+                team: ctx.team,
                 signal: abort.signal,
-                memory: memoryCtx,
+                memory: ctx.memory,
                 project: run.info,
                 snapshotFiles: start.snapshotFiles,
                 question: args.question,
@@ -1055,9 +1082,9 @@ export async function buildApp(options: AppOptions): Promise<FastifyInstance> {
       await store.recordMetrics(LOCAL_ACTOR, {
         messageId: message.id,
         tier: candidate.tier,
-        memoryChars: candidate.tier === 'fast' ? 0 : context.length,
+        memoryChars: candidate.tier === 'fast' ? 0 : (smart?.context.length ?? 0),
         inputChars:
-          (candidate.tier === 'fast' ? FAST_SYSTEM_PROMPT.length : systemPrompt.length) +
+          (candidate.tier === 'fast' ? FAST_SYSTEM_PROMPT.length : (smart?.system.length ?? SYSTEM_PROMPT.length)) +
           sentTurns.reduce((sum, t) => sum + t.content.length, 0),
         projectReads,
         pieces: pieceCount,

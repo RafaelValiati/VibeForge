@@ -1,5 +1,11 @@
 # Registro de mudanças
 
+## 0.16.2 — Quando o Rápido pede ajuda, o Inteligente entra com o projeto
+
+- **Correção:** na triagem, o Inteligente entrava sem a pasta do projeto, sem memória e sem mapa, e respondia que estava na pasta do próprio VibeForge e não conseguia abrir arquivos. Agora o contexto é carregado na hora da escalada.
+- A equipe também volta a ser oferecida nessas respostas: antes, uma conversa que começava no Rápido nunca dividia o trabalho.
+- O carregamento continua sob demanda: quem responde no Rápido não paga a leitura do projeto.
+
 ## 0.16.1 — O mapa não para na primeira IA que falha
 
 - **Se o Gemini falha, o Groq escreve**, e vice-versa: cada lote de pastas é oferecido às IAs grátis em ordem, até uma responder.

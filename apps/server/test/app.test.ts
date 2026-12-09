@@ -1042,6 +1042,26 @@ describe('modo projeto', () => {
       expect(calls[1]!.last).toContain('src/comum.ts');
     });
 
+    it('o rápido pede ajuda: o inteligente entra com a pasta do projeto', async () => {
+      const calls = await setupTeam('Li os arquivos.');
+      localAgent.stream = async function* (options) {
+        calls.push({ system: options.system, last: options.history.at(-1)?.content ?? '', projectDir: options.projectDir });
+        yield 'Li os arquivos.';
+      };
+      // O rápido devolve só o marcador de escalada, como faz na triagem.
+      models.groq = streamingModel(['[[ESCALAR]]']);
+      models.gemini = streamingModel(['[[ESCALAR]]']);
+
+      const id = (await newConversation()).id as string;
+      const events = await say(id, 'e agora vc consegue ver o projeto?', 'auto');
+
+      // A escalada aconteceu de verdade: o rápido respondeu primeiro e só então o inteligente entrou.
+      expect(events.some((e) => e.type === 'route' && e.tier === 'smart' && /pediu ajuda ao inteligente/.test(e.reason ?? ''))).toBe(true);
+      // Era aqui que ele caía na pasta do próprio VibeForge e dizia que não via nada.
+      expect(calls[0]!.projectDir).toBe(execFileSync('realpath', [repo], { encoding: 'utf8' }).trim());
+      expect(calls[0]!.system).toContain('MODO PROJETO');
+    });
+
     it('sem projeto, nada é gravado e ninguém recebe a pasta', async () => {
       const calls = await setupTeam('Resposta no chat.');
       await useProject('');
