@@ -1,9 +1,28 @@
-import { AlertTriangle, Anvil, Brain, Check, Copy, Hammer, Info, Menu, Plug, RefreshCw, Sparkles, Square, X, Zap } from 'lucide-react';
+import {
+  AlertTriangle,
+  Anvil,
+  Brain,
+  Check,
+  Copy,
+  FileText,
+  Hammer,
+  Info,
+  Menu,
+  Paperclip,
+  Plug,
+  RefreshCw,
+  Sparkles,
+  Square,
+  X,
+  Zap,
+} from 'lucide-react';
 import { useEffect, useRef, useState, type KeyboardEvent } from 'react';
 import Markdown from 'react-markdown';
 import remarkGfm from 'remark-gfm';
-import type { ChatMessage, RoutingMode } from '@vibeforge/shared';
+import type { Attachment, ChatMessage, RoutingMode } from '@vibeforge/shared';
 import type { StreamingState } from '../App';
+import { api } from '../api';
+import { AttachmentImage } from './AttachmentImage';
 import { Logo, Wordmark } from './Logo';
 import { MalhoAtAnvil, MalhoHead } from './Malho';
 import { TeamLive } from './TeamLive';
@@ -18,7 +37,7 @@ interface Props {
   hasSmart: boolean;
   mode: RoutingMode;
   onModeChange: (mode: RoutingMode) => void;
-  onSend: (content: string) => void;
+  onSend: (content: string, attachmentIds: string[]) => void;
   onRegenerate: () => void;
   onStop: () => void;
   onDismissError: () => void;
@@ -36,11 +55,19 @@ const SUGGESTIONS = [
   'Um joguinho simples para o navegador',
 ];
 
+/** O mesmo limite do servidor, para avisar antes de tentar. */
+const MAX_FILES = 6;
+
 export function ChatView(props: Props) {
   const { messages, streaming, error, hasProvider, hasSmart } = props;
   const [draft, setDraft] = useState('');
+  const [files, setFiles] = useState<Attachment[]>([]);
+  const [uploading, setUploading] = useState(false);
+  const [attachError, setAttachError] = useState<string | null>(null);
+  const [dragging, setDragging] = useState(false);
   const bottomRef = useRef<HTMLDivElement>(null);
   const inputRef = useRef<HTMLTextAreaElement>(null);
+  const fileRef = useRef<HTMLInputElement>(null);
   const busy = streaming !== null;
   const empty = messages.length === 0 && !streaming;
 
@@ -57,9 +84,28 @@ export function ChatView(props: Props) {
 
   const submit = (text = draft) => {
     const content = text.trim();
-    if (!content || busy || !hasProvider) return;
-    props.onSend(content);
+    if ((!content && files.length === 0) || busy || !hasProvider || uploading) return;
+    props.onSend(content, files.map((f) => f.id));
     setDraft('');
+    setFiles([]);
+  };
+
+  const add = async (picked: FileList | File[] | null) => {
+    const list = [...(picked ?? [])];
+    if (list.length === 0) return;
+    setAttachError(null);
+    const room = MAX_FILES - files.length;
+    if (list.length > room) setAttachError(`Dá para anexar até ${MAX_FILES} arquivos por mensagem.`);
+    setUploading(true);
+    for (const file of list.slice(0, Math.max(0, room))) {
+      try {
+        const saved = await api.upload(file);
+        setFiles((current) => [...current, saved]);
+      } catch (e) {
+        setAttachError((e as Error).message);
+      }
+    }
+    setUploading(false);
   };
 
   const onKeyDown = (e: KeyboardEvent<HTMLTextAreaElement>) => {
@@ -93,8 +139,8 @@ export function ChatView(props: Props) {
               props.panelOpen ? 'bg-ink-800 text-ink-100' : 'text-ink-400 hover:bg-ink-850 hover:text-ink-100'
             }`}
           >
-            <Anvil size={16} className="text-forge-500" />
-            Na bigorna
+            <Anvil size={16} className="text-forge-500" aria-hidden="true" />
+            <span className="sr-only sm:not-sr-only">Na bigorna</span>
           </button>
         )}
         </div>
@@ -170,7 +216,49 @@ export function ChatView(props: Props) {
             </button>
           </div>
         )}
-        <div className="rounded-2xl border border-ink-700 bg-ink-900 p-2 shadow-[0_8px_40px_-12px] shadow-black/60 transition focus-within:border-forge-500/50">
+        {attachError && (
+          <p role="alert" className="mb-2 text-sm text-red-300">
+            {attachError}
+          </p>
+        )}
+        <div
+          onDragOver={(e) => {
+            e.preventDefault();
+            if (hasProvider) setDragging(true);
+          }}
+          onDragLeave={() => setDragging(false)}
+          onDrop={(e) => {
+            e.preventDefault();
+            setDragging(false);
+            if (hasProvider) void add(e.dataTransfer.files);
+          }}
+          className={`rounded-2xl border bg-ink-900 p-2 shadow-[0_8px_40px_-12px] shadow-black/60 transition focus-within:border-forge-500/50 ${
+            dragging ? 'border-forge-500 bg-forge-500/5' : 'border-ink-700'
+          }`}
+        >
+          {files.length > 0 && (
+            <ul className="mb-1 flex flex-wrap gap-2 px-1 pt-1">
+              {files.map((file) => (
+                <li key={file.id} className="group relative">
+                  {file.kind === 'image' ? (
+                    <AttachmentImage id={file.id} name={file.name} className="h-16 w-16 rounded-lg border border-ink-700 object-cover" />
+                  ) : (
+                    <span className="flex h-16 w-28 flex-col justify-center gap-0.5 rounded-lg border border-ink-700 px-2">
+                      <FileText size={14} className="text-ink-400" aria-hidden="true" />
+                      <span className="truncate text-xs text-ink-200">{file.name}</span>
+                    </span>
+                  )}
+                  <button
+                    onClick={() => setFiles(files.filter((f) => f.id !== file.id))}
+                    aria-label={`Tirar ${file.name}`}
+                    className="absolute -right-1.5 -top-1.5 rounded-full border border-ink-700 bg-ink-900 p-0.5 text-ink-300 transition hover:text-ink-100"
+                  >
+                    <X size={12} />
+                  </button>
+                </li>
+              ))}
+            </ul>
+          )}
           <label htmlFor="composer" className="sr-only">
             Mensagem para o VibeForge
           </label>
@@ -186,7 +274,30 @@ export function ChatView(props: Props) {
             className="block max-h-[220px] w-full resize-none bg-transparent px-3 py-2.5 text-[15px] leading-relaxed text-ink-100 placeholder:text-ink-400 focus:outline-none focus-visible:outline-none disabled:cursor-not-allowed"
           />
           <div className="flex items-center justify-between gap-2 px-1 pt-1">
-            <ModeSelector mode={props.mode} onChange={props.onModeChange} hasSmart={hasSmart} />
+            <div className="flex min-w-0 items-center gap-1">
+              <input
+                ref={fileRef}
+                type="file"
+                multiple
+                accept="image/png,image/jpeg,image/gif,image/webp,text/*,.md,.txt,.json,.csv,.log,.ts,.tsx,.js,.py,.go,.rs,.sql,.yml,.yaml"
+                className="sr-only"
+                onChange={(e) => {
+                  void add(e.target.files);
+                  e.target.value = '';
+                }}
+              />
+              <button
+                type="button"
+                onClick={() => fileRef.current?.click()}
+                disabled={!hasProvider || uploading || files.length >= MAX_FILES}
+                aria-label="Anexar imagem ou arquivo"
+                title="Anexar imagem ou arquivo (ou arraste para cá)"
+                className="rounded-lg p-2 text-ink-400 transition hover:bg-ink-800 hover:text-ink-100 disabled:opacity-40"
+              >
+                <Paperclip size={16} />
+              </button>
+              <ModeSelector mode={props.mode} onChange={props.onModeChange} hasSmart={hasSmart} />
+            </div>
             {busy ? (
               <button
                 onClick={props.onStop}
@@ -198,7 +309,7 @@ export function ChatView(props: Props) {
             ) : (
               <button
                 onClick={() => submit()}
-                disabled={!draft.trim() || !hasProvider}
+                disabled={(!draft.trim() && files.length === 0) || !hasProvider || uploading}
                 className="forge-gradient flex h-9 w-9 items-center justify-center rounded-xl text-ink-950 transition hover:brightness-110 disabled:opacity-30 disabled:hover:brightness-100"
                 aria-label="Enviar mensagem"
               >
@@ -275,11 +386,35 @@ function MessageItem({
   onUpgrade: () => void;
 }) {
   if (message.role === 'user') {
+    const files = message.attachments ?? [];
     return (
-      <li className="flex justify-end">
-        <div className="max-w-[85%] rounded-2xl rounded-br-md bg-ink-800 px-4 py-2.5 whitespace-pre-wrap text-ink-100">
-          {message.content}
-        </div>
+      <li className="flex flex-col items-end gap-2">
+        {files.length > 0 && (
+          <ul className="flex max-w-[85%] flex-wrap justify-end gap-2">
+            {files.map((file) => (
+              <li key={file.id}>
+                {file.kind === 'image' ? (
+                  <AttachmentImage
+                    id={file.id}
+                    name={file.name}
+                    link
+                    className="max-h-48 max-w-[16rem] rounded-xl border border-ink-700 object-cover"
+                  />
+                ) : (
+                  <span className="flex items-center gap-2 rounded-xl border border-ink-700 px-3 py-2 text-sm text-ink-200">
+                    <FileText size={14} className="shrink-0 text-ink-400" aria-hidden="true" />
+                    <span className="max-w-[14rem] truncate">{file.name}</span>
+                  </span>
+                )}
+              </li>
+            ))}
+          </ul>
+        )}
+        {message.content && (
+          <div className="max-w-[85%] rounded-2xl rounded-br-md bg-ink-800 px-4 py-2.5 whitespace-pre-wrap text-ink-100">
+            {message.content}
+          </div>
+        )}
       </li>
     );
   }

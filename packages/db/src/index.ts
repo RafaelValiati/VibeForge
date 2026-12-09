@@ -3,7 +3,7 @@ import { mkdirSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { createClient, type Client } from '@libsql/client';
-import { and, asc, desc, eq, sql } from 'drizzle-orm';
+import { and, asc, desc, eq, inArray, isNull, sql } from 'drizzle-orm';
 import { drizzle, type LibSQLDatabase } from 'drizzle-orm/libsql';
 import { migrate } from 'drizzle-orm/libsql/migrator';
 import type { SQLiteColumn } from 'drizzle-orm/sqlite-core';
@@ -31,6 +31,16 @@ export interface Actor {
 }
 
 export const LOCAL_ACTOR: Actor = { workspaceId: 'local', userId: 'local' };
+
+export interface AttachmentRow {
+  id: string;
+  name: string;
+  kind: 'image' | 'text';
+  mime: string;
+  /** Extensão com que o arquivo foi gravado em disco. */
+  ext: string;
+  bytes: number;
+}
 
 export interface PendingMemory {
   id: string;
@@ -155,7 +165,25 @@ export class Store {
       .from(schema.messages)
       .where(and(owned(schema.messages, actor), eq(schema.messages.conversationId, conversationId)))
       .orderBy(asc(schema.messages.createdAt), asc(schema.messages.id));
-    return rows as ChatMessage[];
+    const ids = rows.map((r) => r.id);
+    const files = ids.length === 0
+      ? []
+      : await this.db
+          .select({
+            messageId: schema.attachments.messageId,
+            id: schema.attachments.id,
+            name: schema.attachments.name,
+            kind: schema.attachments.kind,
+            mime: schema.attachments.mime,
+            bytes: schema.attachments.bytes,
+          })
+          .from(schema.attachments)
+          .where(and(owned(schema.attachments, actor), inArray(schema.attachments.messageId, ids)))
+          .orderBy(asc(schema.attachments.createdAt));
+    return rows.map((row) => ({
+      ...(row as ChatMessage),
+      attachments: files.filter((f) => f.messageId === row.id).map(({ messageId: _ignored, ...rest }) => rest),
+    }));
   }
 
   async addMessage(
@@ -181,11 +209,13 @@ export class Store {
       tier: input.tier ?? null,
       routeReason: input.routeReason ?? null,
       createdAt: Date.now(),
+      attachments: [],
     };
+    const { attachments: _files, ...row } = message;
     await this.db.batch([
       this.db
         .insert(schema.messages)
-        .values({ ...message, workspaceId: actor.workspaceId, userId: actor.userId }),
+        .values({ ...row, workspaceId: actor.workspaceId, userId: actor.userId }),
       this.db
         .update(schema.conversations)
         .set({ updatedAt: message.createdAt })
@@ -260,6 +290,50 @@ export class Store {
   }
 
   // ---------- Roteamento ----------
+
+  // ---------- Anexos ----------
+
+  async addAttachment(actor: Actor, row: AttachmentRow): Promise<void> {
+    await this.db.insert(schema.attachments).values({ ...row, workspaceId: actor.workspaceId, userId: actor.userId, messageId: null, createdAt: Date.now() });
+  }
+
+  /** Liga os anexos à mensagem. Só os que são do usuário e ainda não foram usados. */
+  async attachToMessage(actor: Actor, messageId: string, ids: string[]): Promise<AttachmentRow[]> {
+    const linked: AttachmentRow[] = [];
+    for (const id of ids) {
+      const rows = await this.db
+        .select({ id: schema.attachments.id, name: schema.attachments.name, kind: schema.attachments.kind, mime: schema.attachments.mime, ext: schema.attachments.ext, bytes: schema.attachments.bytes })
+        .from(schema.attachments)
+        .where(and(owned(schema.attachments, actor), eq(schema.attachments.id, id), isNull(schema.attachments.messageId)))
+        .limit(1);
+      const row = rows[0];
+      if (!row) continue;
+      await this.db.update(schema.attachments).set({ messageId }).where(and(owned(schema.attachments, actor), eq(schema.attachments.id, id)));
+      linked.push(row);
+    }
+    return linked;
+  }
+
+  async getAttachment(actor: Actor, id: string): Promise<AttachmentRow | null> {
+    const rows = await this.db
+      .select({ id: schema.attachments.id, name: schema.attachments.name, kind: schema.attachments.kind, mime: schema.attachments.mime, ext: schema.attachments.ext, bytes: schema.attachments.bytes })
+      .from(schema.attachments)
+      .where(and(owned(schema.attachments, actor), eq(schema.attachments.id, id)))
+      .limit(1);
+    return rows[0] ?? null;
+  }
+
+  /** Anexos que nunca foram usados numa mensagem e já passaram do prazo. */
+  async staleAttachments(actor: Actor, before: number): Promise<AttachmentRow[]> {
+    return this.db
+      .select({ id: schema.attachments.id, name: schema.attachments.name, kind: schema.attachments.kind, mime: schema.attachments.mime, ext: schema.attachments.ext, bytes: schema.attachments.bytes })
+      .from(schema.attachments)
+      .where(and(owned(schema.attachments, actor), isNull(schema.attachments.messageId), sql`${schema.attachments.createdAt} < ${before}`));
+  }
+
+  async deleteAttachment(actor: Actor, id: string): Promise<void> {
+    await this.db.delete(schema.attachments).where(and(owned(schema.attachments, actor), eq(schema.attachments.id, id)));
+  }
 
   // ---------- Memória ----------
 

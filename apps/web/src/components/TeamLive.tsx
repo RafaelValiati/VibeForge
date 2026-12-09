@@ -64,7 +64,7 @@ export function TeamLive() {
         }`}
       >
         <Users size={16} className="text-forge-500" aria-hidden="true" />
-        Equipe
+        <span className="sr-only sm:not-sr-only">Equipe</span>
         {active.length > 0 && (
           <span className="rounded-full bg-forge-500/20 px-1.5 text-xs text-forge-300">
             {active.length}

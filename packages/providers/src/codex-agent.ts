@@ -36,6 +36,8 @@ export interface CodexRun {
   systemPrompt: string;
   history: LocalTurn[];
   cwd: string;
+  /** Imagens anexadas pelo usuário (caminhos absolutos), enviadas com --image. */
+  images?: string[];
   signal: AbortSignal;
 }
 
@@ -44,12 +46,17 @@ function forShell(args: string[], useShell: boolean): string[] {
   return useShell ? args.map((a) => `"${a.replace(/"/g, '""')}"`) : args;
 }
 
-export function codexArgs(model: string, outputFile: string): string[] {
+/**
+ * Imagens vão com --image, que anexa o arquivo direto ao pedido. Nunca --add-dir:
+ * no Codex ele dá permissão de ESCRITA na pasta, e aqui o Codex só lê.
+ */
+export function codexArgs(model: string, outputFile: string, images: string[] = []): string[] {
   if (model !== CODEX_DEFAULT_MODEL && !CODEX_MODEL_PATTERN.test(model)) {
     throw new LocalAgentError(`modelo inválido: ${model}`, 'Esse ID de modelo não é válido. Use "padrao".');
   }
   return [
     'exec',
+    ...images.flatMap((path) => ['--image', path]),
     '--sandbox',
     'read-only',
     '--skip-git-repo-check',
@@ -132,7 +139,7 @@ export async function* streamCodex(run: CodexRun): AsyncGenerator<string> {
   const workdir = await mkdtemp(join(tmpdir(), 'vibeforge-codex-'));
   const outputFile = join(workdir, 'resposta.txt');
   try {
-    const args = forShell(codexArgs(run.model, outputFile), run.binary.useShell);
+    const args = forShell(codexArgs(run.model, outputFile, run.images ?? []), run.binary.useShell);
 
     let child: ChildProcessWithoutNullStreams;
     try {
@@ -195,6 +202,7 @@ export function createCodexAdapter(cwd: string): LocalAgentAdapter {
         history: options.history,
         // Com projeto escolhido, roda na pasta dele: continua em modo somente leitura.
         cwd: options.projectDir ?? cwd,
+        images: options.images,
         signal: options.signal,
       });
     },

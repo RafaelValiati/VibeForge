@@ -37,9 +37,18 @@ export function createLanguageModel({ provider, model, apiKey }: ModelConfig): L
   }
 }
 
+/** Uma imagem anexada, já lida do disco. */
+export interface TurnImage {
+  data: Uint8Array;
+  mime: string;
+  name: string;
+}
+
 export interface ChatTurn {
   role: 'user' | 'assistant';
   content: string;
+  /** Imagens anexadas nesta mensagem (só no papel de quem pergunta). */
+  images?: TurnImage[];
 }
 
 /**
@@ -88,10 +97,17 @@ export interface StreamChatOptions {
 export type ChatChunk = { type: 'text'; text: string } | { type: 'thinking' };
 
 export async function* streamChat(options: StreamChatOptions): AsyncGenerator<ChatChunk> {
-  const messages: ModelMessage[] = options.history.map((turn) => ({
-    role: turn.role,
-    content: turn.content,
-  }));
+  const messages: ModelMessage[] = options.history.map((turn) =>
+    turn.role === 'user' && turn.images && turn.images.length > 0
+      ? {
+          role: 'user',
+          content: [
+            ...(turn.content ? [{ type: 'text' as const, text: turn.content }] : []),
+            ...turn.images.map((image) => ({ type: 'image' as const, image: image.data, mediaType: image.mime })),
+          ],
+        }
+      : { role: turn.role, content: turn.content },
+  );
 
   // Sem isto, um provedor que para de responder deixa a conversa pendurada para sempre.
   const stallMs = options.stallMs ?? 60_000;

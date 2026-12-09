@@ -280,3 +280,34 @@ describe('mensagens de erro com o motivo real', () => {
     expect(text).toBe('O Claude Code não conseguiu responder. Mensagem do Claude Code: "Error: something unexpected happened"');
   });
 });
+
+describe('anexos no Claude Code', () => {
+  it('a pasta dos anexos entra com --add-dir, mas escrever e executar continuam bloqueados', async () => {
+    const path = join(dir, 'args-claude-2');
+    writeFileSync(
+      path,
+      `#!/usr/bin/env node
+require('fs').writeFileSync(${JSON.stringify(join(dir, 'args2.json'))}, JSON.stringify(process.argv.slice(2)));
+process.stdin.resume();
+process.stdin.on('end', () => { console.log(JSON.stringify({ type: 'result', is_error: false, result: 'ok' })); });
+`,
+    );
+    chmodSync(path, 0o755);
+    for await (const _ of streamLocalAgent({
+      binary: { path, useShell: false },
+      model: 'sonnet',
+      systemPrompt: 'S',
+      history: [{ role: 'user', content: 'veja' }],
+      cwd: dir,
+      readDirs: ['/anexos'],
+      signal: new AbortController().signal,
+    })) {
+      // consome
+    }
+    const args = JSON.parse(readFileSync(join(dir, 'args2.json'), 'utf8')) as string[];
+    expect(args[args.indexOf('--add-dir') + 1]).toBe('/anexos');
+    const blocked = args.slice(args.indexOf('--disallowedTools') + 1, args.indexOf('--disable-slash-commands'));
+    expect(blocked).toEqual(expect.arrayContaining(['Bash', 'Edit', 'Write', 'NotebookEdit']));
+    expect(blocked).not.toContain('Read');
+  });
+});

@@ -181,6 +181,15 @@ export interface ModelStats {
 export const ROUTING_MODES = ['auto', 'fast', 'smart'] as const;
 export type RoutingMode = (typeof ROUTING_MODES)[number];
 
+/** Um arquivo ou imagem anexado numa mensagem. */
+export interface Attachment {
+  id: string;
+  name: string;
+  kind: 'image' | 'text';
+  mime: string;
+  bytes: number;
+}
+
 export interface ChatMessage {
   id: string;
   conversationId: string;
@@ -193,6 +202,8 @@ export interface ChatMessage {
   /** Por que esse nível foi escolhido, em linguagem simples. */
   routeReason: string | null;
   createdAt: number;
+  /** Arquivos e imagens que foram junto com a mensagem. */
+  attachments: Attachment[];
 }
 
 export interface Conversation {
@@ -331,8 +342,10 @@ export const createConversationSchema = z.object({
 });
 
 export const sendMessageSchema = z.object({
-  content: z.string().trim().min(1).max(20_000),
+  /** Com anexo, a mensagem pode vir sem texto: o arquivo já diz do que se trata. */
+  content: z.string().trim().max(20_000),
   mode: z.enum(ROUTING_MODES).default('auto'),
+  attachmentIds: z.array(z.string().uuid()).max(6).default([]),
 });
 
 export const regenerateSchema = z.object({

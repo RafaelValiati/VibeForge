@@ -219,6 +219,7 @@ export function App() {
               tier: partial.route?.tier ?? null,
               routeReason: null,
               createdAt: Date.now(),
+              attachments: [],
             },
           ]);
         }
@@ -234,7 +235,7 @@ export function App() {
   );
 
   const send = useCallback(
-    async (content: string) => {
+    async (content: string, attachmentIds: string[] = []) => {
       setError(null);
       let conversationId = currentId;
       if (!conversationId) {
@@ -248,7 +249,7 @@ export function App() {
           return;
         }
       }
-      await run({ kind: 'message', conversationId, content, mode });
+      await run({ kind: 'message', conversationId, content, mode, attachmentIds });
     },
     [currentId, mode, run],
   );

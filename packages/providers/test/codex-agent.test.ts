@@ -126,3 +126,13 @@ describe('streamCodex', () => {
     expect(describeLocalAgentError(error)).toMatch(/padrao/);
   });
 });
+
+describe('imagens no Codex', () => {
+  it('vão com --image, nunca com --add-dir (que no Codex dá escrita)', () => {
+    const args = codexArgs('padrao', 'out.txt', ['/anexos/a.png', '/anexos/b.jpg']);
+    expect(args).not.toContain('--add-dir');
+    expect(args.filter((a, i) => args[i - 1] === '--image')).toEqual(['/anexos/a.png', '/anexos/b.jpg']);
+    // Continua só leitura.
+    expect(args[args.indexOf('--sandbox') + 1]).toBe('read-only');
+  });
+});

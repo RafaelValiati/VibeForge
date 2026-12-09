@@ -99,6 +99,15 @@ Com um projeto escolhido, o VibeForge mantém a memória dele em `.vibeforge/mem
 - **Fora do VibeForge:** um trecho marcado no `CLAUDE.md` e no `AGENTS.md` aponta para a memória, para o Claude Code e o Codex acharem ela sozinhos. O resto desses arquivos não é tocado.
 - **Está economizando?** Configurações → Projeto mostra, para as respostas do Inteligente nos últimos 30 dias, com e sem memória: arquivos lidos por resposta, tamanho das instruções da equipe, respostas refeitas e quanto de memória foi junto.
 
+## Anexar imagens e arquivos
+
+Clique no clipe ao lado do campo de mensagem, ou arraste os arquivos para a caixa. Até 6 por mensagem.
+
+- **Imagens** (PNG, JPEG, GIF, WebP, até 10 MB) vão para o **Inteligente**, mesmo numa mensagem curta, porque o Rápido costuma não enxergar. O Gemini e as outras IAs com visão recebem a imagem direto; o Claude pela assinatura a abre com a ferramenta de leitura (`--add-dir` só na pasta dos anexos, com escrever e executar bloqueados); o GPT pela assinatura a recebe com `--image`.
+- **Arquivos de texto** (código, log, markdown, CSV..., até 200 KB) vão dentro da mensagem, para qualquer IA.
+- O tipo é decidido pelo **conteúdo**, não pelo nome: um `.png` que não é imagem não vira imagem, e arquivo binário é recusado.
+- Os anexos ficam em `~/.vibeforge/anexos`, nunca dentro do seu projeto. Anexo que subiu mas não foi enviado é apagado no dia seguinte.
+
 ## Segurança e privacidade
 
 - O servidor só aceita conexões do próprio computador (127.0.0.1) e confere o cabeçalho `Host`, o que bloqueia ataques de DNS rebinding.

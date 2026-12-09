@@ -10,6 +10,7 @@ const msg = (role: 'user' | 'assistant', content: string): ChatMessage => ({
   provider: null,
   model: null,
   tier: null,
+  attachments: [],
   routeReason: null,
   createdAt: 0,
 });

@@ -1,5 +1,14 @@
 # Registro de mudanças
 
+## 0.16.0 — Imagens e arquivos no chat
+
+- **Clipe e arrastar:** anexe até 6 imagens ou arquivos de texto por mensagem, com miniatura antes de enviar e na conversa.
+- **Imagem vai para o Inteligente:** o Gemini recebe a imagem direto; o Claude pela assinatura a abre com a ferramenta de leitura; o GPT pela assinatura a recebe com `--image`. Nunca `--add-dir` no Codex, que ali daria permissão de escrita.
+- **Arquivo de texto vai dentro da mensagem**, para qualquer IA.
+- **O tipo vem do conteúdo**, não do nome. Binário é recusado.
+- As miniaturas são buscadas com o token e mostradas como `blob:`: o token nunca vai na URL.
+- No celular, os botões do topo mostram só o ícone.
+
 ## 0.15.0 — Escolher a pasta navegando, e criar o git nela
 
 - **Procurar…** em Configurações → Projeto: navegue pelo computador e escolha a pasta, sem digitar caminho. As que já são repositório aparecem marcadas.
