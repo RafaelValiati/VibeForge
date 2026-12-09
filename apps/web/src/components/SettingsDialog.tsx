@@ -110,7 +110,7 @@ function LocalAgentForm({ provider, onSaved }: { provider: ProviderStatus; onSav
       className="space-y-4"
       onSubmit={(e) => {
         e.preventDefault();
-        void act(() => api.saveProvider(provider.id, { enabled: true, model }), 'Agente local conectado.');
+        void act(() => api.saveProvider(provider.id, { enabled: true, model, extraModels: [] }), 'Agente local conectado.');
       }}
     >
       <div className="rounded-xl border border-ink-800 bg-ink-850 p-3.5 text-sm">
@@ -192,7 +192,7 @@ function LocalAgentForm({ provider, onSaved }: { provider: ProviderStatus; onSav
           <button
             type="button"
             disabled={busy}
-            onClick={() => void act(() => api.saveProvider(provider.id, { enabled: false, model }), 'Agente local desativado.')}
+            onClick={() => void act(() => api.saveProvider(provider.id, { enabled: false, model, extraModels: [] }), 'Agente local desativado.')}
             className="rounded-xl border border-ink-700 px-4 py-2.5 text-sm text-ink-300 transition hover:border-ink-600 hover:text-ink-100 disabled:opacity-50"
           >
             Desativar
@@ -431,6 +431,8 @@ function ProviderForm({ provider, onSaved }: { provider: ProviderStatus; onSaved
   const [status, setStatus] = useState<{ kind: 'ok' | 'error'; text: string } | null>(null);
   const [saving, setSaving] = useState(false);
   const [paidAck, setPaidAck] = useState(false);
+  const [extras, setExtras] = useState<string[]>(provider.models.slice(1));
+  const [novoExtra, setNovoExtra] = useState('');
 
   const save = async (enabled: boolean) => {
     setStatus(null);
@@ -444,6 +446,7 @@ function ProviderForm({ provider, onSaved }: { provider: ProviderStatus; onSaved
       const result = await api.saveProvider(provider.id, {
         enabled,
         model: model.trim(),
+        extraModels: extras.filter((m) => m !== model.trim()),
         apiKey: apiKey.trim() || undefined,
         paidAcknowledged: provider.paid ? paidAck : undefined,
       });
@@ -512,6 +515,51 @@ function ProviderForm({ provider, onSaved }: { provider: ProviderStatus; onSaved
       </div>
 
       <ModelPicker provider={provider} value={model} onChange={setModel} pendingKey={apiKey} />
+
+      <div className="rounded-xl border border-ink-800 bg-ink-850 p-3.5">
+        <p className="text-sm font-medium text-ink-100">Outros modelos liberados</p>
+        <p className="mt-1 text-sm text-ink-400">
+          O orquestrador troca entre eles conforme o peso da tarefa: o rápido para o que é simples, o forte só quando
+          precisa. Sem nada aqui, esta IA usa só o modelo principal.
+        </p>
+        {extras.length > 0 && (
+          <ul className="mt-3 flex flex-wrap gap-2">
+            {extras.map((m) => (
+              <li key={m} className="flex items-center gap-1.5 rounded-lg border border-ink-700 bg-ink-800 py-1 pl-2.5 pr-1.5 text-sm text-ink-200">
+                <code className="font-mono text-xs">{m}</code>
+                <button
+                  type="button"
+                  onClick={() => setExtras(extras.filter((x) => x !== m))}
+                  aria-label={`Remover ${m}`}
+                  className="rounded px-1 text-ink-400 transition hover:text-ink-100"
+                >
+                  ×
+                </button>
+              </li>
+            ))}
+          </ul>
+        )}
+        <div className="mt-3 flex gap-2">
+          <input
+            value={novoExtra}
+            onChange={(e) => setNovoExtra(e.target.value)}
+            placeholder="ID de outro modelo desta IA"
+            className="min-w-0 flex-1 rounded-lg border border-ink-700 bg-ink-900 px-3 py-2 font-mono text-xs text-ink-100 placeholder:text-ink-400 focus:border-forge-400 focus:outline-none"
+          />
+          <button
+            type="button"
+            onClick={() => {
+              const value = novoExtra.trim();
+              if (!value || value === model.trim() || extras.includes(value) || extras.length >= 8) return;
+              setExtras([...extras, value]);
+              setNovoExtra('');
+            }}
+            className="shrink-0 rounded-lg border border-ink-700 px-3 py-2 text-sm text-ink-200 transition hover:border-ink-600 hover:text-ink-100"
+          >
+            Liberar
+          </button>
+        </div>
+      </div>
 
       <ProviderInsights provider={provider} onSaved={onSaved} />
 
