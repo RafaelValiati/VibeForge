@@ -236,11 +236,31 @@ export const routingSettingsSchema = z.object({
   workers: z.number().int().min(1).max(4).default(3),
 });
 
+/** O projeto em que a equipe trabalha: uma pasta com repositório git. */
+export interface ProjectStatus {
+  path: string;
+  /** Presente quando a pasta está pronta para uso. */
+  name: string | null;
+  branch: string | null;
+  head: string | null;
+  /** Mudanças ainda não commitadas: ficam de fora, porque a equipe parte do último commit. */
+  uncommitted: number;
+  /** Por que não dá para usar a pasta agora, em linguagem simples. */
+  error: string | null;
+}
+
+export const projectSchema = z.object({
+  /** Vazio desliga o projeto. */
+  path: z.string().trim().max(1000),
+});
+
 export interface SettingsSnapshot {
   providers: ProviderStatus[];
   routing: RoutingSettings;
   /** Explicação, em linguagem simples, de como o time foi montado. */
   teamNotes: string[];
+  /** Null quando nenhuma pasta foi escolhida: a equipe responde no chat, sem mexer em arquivos. */
+  project: ProjectStatus | null;
 }
 
 export const createConversationSchema = z.object({
@@ -284,6 +304,8 @@ export interface TeamPiece {
   label: string | null;
   model: string | null;
   error: string | null;
+  /** Modo projeto: quantos arquivos este pedaço escreveu. */
+  files: number | null;
 }
 
 /** Eventos enviados pelo servidor durante o streaming de uma resposta (Server-Sent Events). */

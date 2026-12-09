@@ -1,4 +1,4 @@
-import { Activity, Brain, Check, ExternalLink, KeyRound, Palette, RefreshCw, Sparkles, X, Zap } from 'lucide-react';
+import { Activity, Brain, Check, ExternalLink, FolderGit2, KeyRound, Palette, RefreshCw, Sparkles, X, Zap } from 'lucide-react';
 import { useEffect, useRef, useState } from 'react';
 import {
   CODEX_DEFAULT_MODEL,
@@ -47,6 +47,8 @@ export function SettingsDialog({ settings, onClose, onSaved }: Props) {
           <X size={18} />
         </button>
       </div>
+
+      <ProjectSection settings={settings} onSaved={onSaved} />
 
       <TeamSection settings={settings} onSaved={onSaved} />
 
@@ -248,6 +250,108 @@ function LocalAgentForm({ provider, onSaved }: { provider: ProviderStatus; onSav
         )}
       </div>
     </form>
+  );
+}
+
+/**
+ * A pasta em que a equipe trabalha. Sem ela, a equipe responde no chat.
+ * Com ela, o resultado vira uma branch nova: a pasta e a branch atuais nunca são tocadas.
+ */
+function ProjectSection({ settings, onSaved }: { settings: SettingsSnapshot; onSaved: (s: SettingsSnapshot) => void }) {
+  const project = settings.project;
+  const [path, setPath] = useState(project?.path ?? '');
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+
+  const save = async (value: string) => {
+    setBusy(true);
+    setError(null);
+    try {
+      const next = await api.saveProject(value);
+      onSaved(next);
+      setPath(next.project?.path ?? '');
+    } catch (e) {
+      setError((e as Error).message);
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  return (
+    <section className="border-b border-ink-800 px-6 pt-5 pb-6" aria-labelledby="project-title">
+      <h3 id="project-title" className="flex items-center gap-2 font-medium">
+        <FolderGit2 size={16} className="text-forge-400" aria-hidden="true" />
+        Projeto
+      </h3>
+      <p className="mt-1 text-sm text-ink-400">
+        Com uma pasta escolhida, quando a equipe divide um trabalho ela escreve os arquivos e entrega tudo numa branch
+        nova. A sua pasta e a sua branch atual nunca são alteradas: você confere a branch e faz o merge se gostar.
+      </p>
+
+      {project && !project.error && (
+        <div className="mt-3 rounded-xl border border-ink-800 bg-ink-850 p-3.5 text-sm">
+          <p className="text-ink-100">
+            <span className="font-medium">{project.name}</span>
+            <span className="text-ink-400">, na branch </span>
+            <code className="font-mono text-xs text-steel-300">{project.branch}</code>
+          </p>
+          <p className="mt-1 text-xs text-ink-400">
+            A equipe parte do último commit (<code className="font-mono">{project.head?.slice(0, 7)}</code>).
+            {project.uncommitted > 0 &&
+              ` Você tem ${project.uncommitted} ${project.uncommitted === 1 ? 'mudança' : 'mudanças'} sem commit: elas ficam de fora até você commitar.`}
+          </p>
+        </div>
+      )}
+      {project?.error && (
+        <p role="alert" className="mt-3 text-sm text-red-300">
+          {project.error}
+        </p>
+      )}
+
+      <form
+        className="mt-3 flex flex-col gap-2 sm:flex-row"
+        onSubmit={(e) => {
+          e.preventDefault();
+          void save(path.trim());
+        }}
+      >
+        <label htmlFor="project-path" className="sr-only">
+          Pasta do projeto
+        </label>
+        <input
+          id="project-path"
+          value={path}
+          onChange={(e) => setPath(e.target.value)}
+          placeholder="C:\Users\voce\projetos\meu-app"
+          spellCheck={false}
+          className="min-w-0 flex-1 rounded-xl border border-ink-700 bg-ink-950 px-3 py-2.5 font-mono text-sm placeholder:text-ink-600 focus:border-forge-500/60 focus:outline-none"
+        />
+        <div className="flex gap-2">
+          <button
+            type="submit"
+            disabled={busy || !path.trim()}
+            className="forge-gradient rounded-xl px-4 py-2.5 text-sm font-medium text-ink-950 transition hover:brightness-110 disabled:opacity-50"
+          >
+            Usar esta pasta
+          </button>
+          {project && (
+            <button
+              type="button"
+              disabled={busy}
+              onClick={() => void save('')}
+              className="rounded-xl border border-ink-700 px-4 py-2.5 text-sm text-ink-300 transition hover:border-ink-600 hover:text-ink-100 disabled:opacity-50"
+            >
+              Desligar
+            </button>
+          )}
+        </div>
+      </form>
+      {error && (
+        <p role="alert" className="mt-2 text-sm text-red-300">
+          {error}
+        </p>
+      )}
+    </section>
   );
 }
 

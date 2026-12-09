@@ -13,6 +13,8 @@ export interface ServerConfig {
   webDist: string;
   /** Pasta vazia onde o agente local roda no modo conversa. */
   agentCwd: string;
+  /** Cópias temporárias do projeto, apagadas depois de cada entrega. */
+  worktreesDir: string;
 }
 
 export function loadConfig(env: NodeJS.ProcessEnv = process.env): ServerConfig {
@@ -28,6 +30,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): ServerConfig {
     dbFile: join(home, 'state.sqlite'),
     sessionFile: join(home, 'session.json'),
     agentCwd: join(home, 'agente'),
+    worktreesDir: join(home, 'worktrees'),
     webDist: resolve(here, '..', '..', 'web', 'dist'),
   };
 }

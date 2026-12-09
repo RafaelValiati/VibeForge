@@ -1,4 +1,5 @@
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { execFileSync } from 'node:child_process';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { simulateReadableStream } from 'ai';
@@ -87,6 +88,7 @@ beforeEach(async () => {
   app = await buildApp({ store, secrets, token: TOKEN, port: PORT, webDist: web, modelFactory: (c) => models[c.provider] ?? model,
     localAgent,
     codexAgent,
+    worktreesDir: join(dir, 'worktrees'),
     retryWaitMs: () => 0,
     catalog: async (provider, apiKey) => {
       catalogCalls.push({ provider, apiKey });
@@ -891,5 +893,158 @@ describe('divisão de tarefas', () => {
     await say(id, 'implemente o cadastro', 'smart');
     expect(calls[0]!.system).toContain('Groq');
     expect(calls[0]!.system).not.toMatch(/executores mais baratos \([^)]*OpenAI/);
+  });
+});
+
+describe('modo projeto', () => {
+  let repo: string;
+  const git = (...args: string[]) =>
+    execFileSync('git', args, { cwd: repo, encoding: 'utf8', env: { ...process.env, GIT_CONFIG_GLOBAL: '/dev/null' } }).trim();
+
+  beforeEach(() => {
+    repo = join(dir, 'meu-app');
+    mkdirSync(join(repo, 'src'), { recursive: true });
+    git('init', '-q', '-b', 'main');
+    git('config', 'user.name', 'Rafael');
+    git('config', 'user.email', 'r@x');
+    writeFileSync(join(repo, 'src', 'app.ts'), 'export const rotas = [];\n');
+    git('add', '-A');
+    git('commit', '-q', '-m', 'inicio');
+  });
+
+  const useProject = (path: string) => app.inject({ method: 'PUT', url: '/api/project', headers: auth, payload: { path } });
+
+  it('escolhe a pasta, mostra a branch e desliga com caminho vazio', async () => {
+    const res = await useProject(join(repo, 'src'));
+    expect(res.statusCode).toBe(200);
+    expect(res.json().project).toMatchObject({ name: 'meu-app', branch: 'main', uncommitted: 0, error: null });
+    const off = await useProject('');
+    expect(off.json().project).toBeNull();
+  });
+
+  it('recusa pasta que não é repositório git', async () => {
+    const res = await useProject(dir);
+    expect(res.statusCode).toBe(400);
+    expect(res.json().error).toMatch(/não é um repositório git/);
+  });
+
+  describe('a equipe escreve os arquivos', () => {
+    const plan = JSON.stringify({
+      pedacos: [
+        { titulo: 'Tabela', instrucao: 'Crie o schema', peso: 'leve', escrever: ['db/schema.sql'] },
+        { titulo: 'Rota', instrucao: 'Crie a rota e registre', peso: 'media', ler: ['src/app.ts'], escrever: ['src/rota.ts'] },
+      ],
+    });
+    const fence = '```';
+
+    async function setupTeam(review: string) {
+      const calls: Array<{ system: string; last: string; projectDir?: string }> = [];
+      localAgent.stream = async function* (options) {
+        calls.push({ system: options.system, last: options.history.at(-1)?.content ?? '', projectDir: options.projectDir });
+        yield calls.length === 1 ? `[[DIVIDIR]]${plan}` : review;
+      };
+      for (const [id, model] of [
+        ['groq', 'llama-3.1-8b-instant'],
+        ['gemini', 'gemini-3.8-flash'],
+      ] as const) {
+        await app.inject({ method: 'PUT', url: `/api/providers/${id}`, headers: auth, payload: { enabled: true, model, apiKey: 'chave' } });
+      }
+      await app.inject({ method: 'PUT', url: '/api/providers/claude-code', headers: auth, payload: { enabled: true, model: 'sonnet' } });
+      await useProject(repo);
+      return calls;
+    }
+
+    const workerSays = (files: Record<string, string>) =>
+      streamingModel([
+        Object.entries(files)
+          .map(([path, content]) => `${fence}ts arquivo=${path}\n${content}\n${fence}`)
+          .join('\n') + '\nFeito.',
+      ]);
+
+    it('grava numa branch nova, com a correção da revisão, e não toca na pasta do usuário', async () => {
+      const calls = await setupTeam(
+        `Pronto: tabela e rota criadas.\n\n${fence}ts arquivo=src/rota.ts\nexport const rota = 'revisada';\n${fence}`,
+      );
+      // Cada IA recebe um pedaço diferente; quem pega qual depende da ordem, então as duas sabem fazer os dois.
+      const both = { 'db/schema.sql': 'CREATE TABLE users (id int);', 'src/rota.ts': "export const rota = 'equipe';" };
+      models.groq = workerSays(both);
+      models.gemini = workerSays(both);
+      writeFileSync(join(repo, 'rascunho.txt'), 'trabalho do Rafael\n');
+
+      const id = (await newConversation()).id as string;
+      const events = await say(id, 'crie o cadastro de usuários', 'smart');
+
+      // O orquestrador planejou e revisou lendo o projeto.
+      expect(calls[0]!.projectDir).toBe(execFileSync('realpath', [repo], { encoding: 'utf8' }).trim());
+      expect(calls[0]!.system).toContain('MODO PROJETO');
+      expect(calls[0]!.system).toContain('src/app.ts');
+
+      const final = events.find((e) => e.type === 'done') as { message: { content: string } };
+      const branch = /branch `(vibeforge\/[^`]+)`/.exec(final.message.content)?.[1];
+      expect(branch).toBeTruthy();
+
+      // A correção da revisão venceu a versão da equipe.
+      expect(git('show', `${branch}:src/rota.ts`)).toBe("export const rota = 'revisada';");
+      expect(git('show', `${branch}:db/schema.sql`)).toBe('CREATE TABLE users (id int);');
+
+      // A pasta do usuário ficou como estava.
+      expect(git('rev-parse', '--abbrev-ref', 'HEAD')).toBe('main');
+      expect(existsSync(join(repo, 'src', 'rota.ts'))).toBe(false);
+      expect(readFileSync(join(repo, 'rascunho.txt'), 'utf8')).toBe('trabalho do Rafael\n');
+      expect(git('worktree', 'list').split('\n')).toHaveLength(1);
+
+      // A tela mostrou quantos arquivos cada pedaço escreveu.
+      const done = events.filter((e) => e.type === 'piece' && e.piece.status === 'done') as Array<{ piece: { files: number } }>;
+      expect(done.every((e) => e.piece.files === 2)).toBe(true);
+    });
+
+    it('o executor recebe o arquivo atual para ler', async () => {
+      await setupTeam('ok');
+      const prompts: string[] = [];
+      const capture = new MockLanguageModelV4({
+        doStream: async (call) => {
+          prompts.push(JSON.stringify(call.prompt));
+          return (workerSays({ 'src/rota.ts': 'x', 'db/schema.sql': 'y' }) as unknown as { doStream: (c: unknown) => unknown }).doStream(call) as never;
+        },
+      });
+      models.groq = capture;
+      models.gemini = capture;
+      const id = (await newConversation()).id as string;
+      await say(id, 'crie o cadastro', 'smart');
+      expect(prompts.some((p) => p.includes('export const rotas = [];'))).toBe(true);
+    });
+
+    it('executor que não devolve arquivo nenhum passa o pedaço para outra IA', async () => {
+      await setupTeam('ok');
+      models.groq = streamingModel(['Desculpe, não consigo.']);
+      models.gemini = workerSays({ 'db/schema.sql': 'a', 'src/rota.ts': 'b' });
+      const id = (await newConversation()).id as string;
+      const events = await say(id, 'crie o cadastro', 'smart');
+      expect(events.some((e) => e.type === 'piece' && e.piece.status === 'retry')).toBe(true);
+      expect(events.filter((e) => e.type === 'piece' && e.piece.status === 'done')).toHaveLength(2);
+    });
+
+    it('dois pedaços no mesmo arquivo: a revisão é avisada do conflito', async () => {
+      const calls = await setupTeam('ok');
+      models.groq = workerSays({ 'src/comum.ts': 'versão groq', 'db/schema.sql': 'a', 'src/rota.ts': 'b' });
+      models.gemini = workerSays({ 'src/comum.ts': 'versão gemini', 'db/schema.sql': 'a', 'src/rota.ts': 'b' });
+      const id = (await newConversation()).id as string;
+      await say(id, 'crie o cadastro', 'smart');
+      expect(calls[1]!.last).toMatch(/CONFLITOS/);
+      expect(calls[1]!.last).toContain('src/comum.ts');
+    });
+
+    it('sem projeto, nada é gravado e ninguém recebe a pasta', async () => {
+      const calls = await setupTeam('Resposta no chat.');
+      await useProject('');
+      models.groq = workerSays({ 'src/x.ts': 'x' });
+      models.gemini = workerSays({ 'src/y.ts': 'y' });
+      const id = (await newConversation()).id as string;
+      const events = await say(id, 'crie o cadastro', 'smart');
+      expect(calls[0]!.projectDir).toBeUndefined();
+      expect(calls[0]!.system).not.toContain('MODO PROJETO');
+      expect(git('branch', '--list', 'vibeforge/*')).toBe('');
+      expect(textOf(events)).toBe('Resposta no chat.');
+    });
   });
 });

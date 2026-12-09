@@ -1,5 +1,16 @@
 # Registro de mudanças
 
+## 0.10.0 — A equipe escreve no seu projeto
+
+- **Projeto:** escolha a pasta de um repositório git em Configurações. Sem pasta, tudo continua como antes.
+- **O Inteligente lê o projeto** antes de responder ou dividir um trabalho. Só ler: escrever e executar continuam bloqueados.
+- **Os executores escrevem arquivos de verdade.** Cada um recebe os arquivos de que precisa e devolve os arquivos completos. Quem grava é o VibeForge, depois de conferir cada caminho.
+- **Executor que devia escrever e não escreveu nada** passa o pedaço para outra IA.
+- **A revisão corrige e resolve conflitos:** quando dois pedaços mexem no mesmo arquivo, o orquestrador escreve a versão final.
+- **Entrega numa branch nova**, a partir do último commit, numa cópia separada do projeto. A sua pasta e a sua branch atual nunca são tocadas. A resposta diz a branch, os arquivos e como conferir e trazer.
+- Nada fora do projeto, nada dentro de `.git`, nenhum link simbólico seguido, e os hooks do repositório não rodam.
+- 242 testes automatizados, vários deles com repositórios git de verdade.
+
 ## 0.9.0 — A equipe trabalha junta
 
 - **O Inteligente agora pode dividir o trabalho.** Quando o pedido tem partes independentes, ele escreve um plano com os pedaços, e a equipe (Groq, Gemini, GPT pela assinatura) executa ao mesmo tempo. Depois ele revisa, corrige e entrega uma resposta só.

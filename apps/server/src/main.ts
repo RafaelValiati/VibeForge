@@ -18,6 +18,7 @@ const app = await buildApp({
   port: config.port,
   webDist: config.webDist,
   localAgentCwd: config.agentCwd,
+  worktreesDir: config.worktreesDir,
   logger: true,
 });
 

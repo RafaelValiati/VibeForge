@@ -52,6 +52,8 @@ export const api = {
   listModels: (id: ProviderId, apiKey?: string) =>
     request<ModelCatalog>(`/api/providers/${id}/models`, { method: 'POST', body: JSON.stringify(apiKey ? { apiKey } : {}) }),
   autoTeam: () => request<SettingsSnapshot>('/api/team/auto', { method: 'POST', body: '{}' }),
+  /** Caminho vazio desliga o projeto. */
+  saveProject: (path: string) => request<SettingsSnapshot>('/api/project', { method: 'PUT', body: JSON.stringify({ path }) }),
 };
 
 export type ChatRequest =

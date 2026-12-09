@@ -1,4 +1,4 @@
-import { chmodSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { chmodSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
@@ -192,5 +192,39 @@ describe('instalação fora do PATH', () => {
       process.env.PATH = original;
       remove(binPath, { force: true });
     }
+  });
+});
+
+describe('leitura do projeto', () => {
+  it('com projeto, libera só ler: escrever e executar continuam bloqueados', async () => {
+    const path = join(dir, 'args-claude');
+    writeFileSync(
+      path,
+      `#!/usr/bin/env node
+require('fs').writeFileSync(${JSON.stringify(join(dir, 'args.json'))}, JSON.stringify({ args: process.argv.slice(2), cwd: process.cwd() }));
+process.stdin.resume();
+process.stdin.on('end', () => { console.log(JSON.stringify({ type: 'result', is_error: false, result: 'ok' })); });
+`,
+    );
+    chmodSync(path, 0o755);
+    const project = mkdtempSync(join(tmpdir(), 'vibeforge-proj-'));
+    for await (const _ of streamLocalAgent({
+      binary: { path, useShell: false },
+      model: 'sonnet',
+      systemPrompt: 'S',
+      history: [{ role: 'user', content: 'oi' }],
+      cwd: project,
+      readProject: true,
+      signal: new AbortController().signal,
+    })) {
+      // consome
+    }
+    const { args, cwd } = JSON.parse(readFileSync(join(dir, 'args.json'), 'utf8')) as { args: string[]; cwd: string };
+    const blocked = args.slice(args.indexOf('--disallowedTools') + 1, args.indexOf('--disable-slash-commands'));
+    expect(blocked).toEqual(expect.arrayContaining(['Bash', 'Edit', 'Write', 'NotebookEdit']));
+    expect(blocked).not.toContain('Read');
+    expect(blocked).not.toContain('Grep');
+    expect(realpathSync(cwd)).toBe(realpathSync(project));
+    rmSync(project, { recursive: true, force: true });
   });
 });

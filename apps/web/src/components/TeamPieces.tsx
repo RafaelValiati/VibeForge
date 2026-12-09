@@ -59,6 +59,11 @@ export function TeamPieces({ pieces }: { pieces: TeamPiece[] }) {
                     {piece.model && <code className="ml-1 font-mono text-[11px] text-steel-400">{piece.model}</code>}
                     <span className="sr-only">: {STATUS_TEXT[piece.status]}</span>
                     {piece.status === 'retry' && <span className="ml-1.5 text-amber-300/90">passando adiante</span>}
+                    {piece.status === 'done' && piece.files !== null && (
+                      <span className="ml-1.5 text-emerald-300/90">
+                        {piece.files} {piece.files === 1 ? 'arquivo' : 'arquivos'}
+                      </span>
+                    )}
                   </>
                 ) : (
                   STATUS_TEXT[piece.status]
