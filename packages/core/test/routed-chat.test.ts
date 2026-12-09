@@ -1,6 +1,8 @@
+import type { ProviderId } from '@vibeforge/shared';
 import { describe, expect, it } from 'vitest';
 import {
   CooldownTracker,
+  Rotation,
   ESCALATION_MARKER,
   buildPlan,
   runRoutedChat,
@@ -217,5 +219,43 @@ describe('insistir quando não há outra IA', () => {
       })(),
     ).rejects.toThrow();
     expect(calls).toHaveLength(1);
+  });
+});
+
+describe('Rotation', () => {
+  const cand = (provider: ProviderId, paid: boolean): Candidate => ({
+    tier: 'fast',
+    provider,
+    model: 'm',
+    label: provider,
+    paid,
+  });
+
+  it('alterna qual gratuita atende primeiro, somando os tetos por minuto', () => {
+    const rotation = new Rotation();
+    const list = [cand('groq', false), cand('gemini', false)];
+    expect(rotation.spread(list).map((c) => c.provider)).toEqual(['groq', 'gemini']);
+    expect(rotation.spread(list).map((c) => c.provider)).toEqual(['gemini', 'groq']);
+    expect(rotation.spread(list).map((c) => c.provider)).toEqual(['groq', 'gemini']);
+  });
+
+  it('a que não atendeu continua na fila como substituta', () => {
+    const rotation = new Rotation();
+    const list = [cand('groq', false), cand('gemini', false)];
+    rotation.spread(list);
+    expect(rotation.spread(list)).toHaveLength(2);
+  });
+
+  it('não mexe numa lista com uma só gratuita', () => {
+    const rotation = new Rotation();
+    const list = [cand('groq', false)];
+    expect(rotation.spread(list).map((c) => c.provider)).toEqual(['groq']);
+    expect(rotation.spread(list).map((c) => c.provider)).toEqual(['groq']);
+  });
+
+  it('não promove uma gratuita acima da paga que o usuário escolheu', () => {
+    const rotation = new Rotation();
+    const list = [cand('claude', true), cand('groq', false), cand('gemini', false)];
+    expect(rotation.spread(list).map((c) => c.provider)).toEqual(['claude', 'groq', 'gemini']);
   });
 });

@@ -6,6 +6,7 @@ import fastifyStatic from '@fastify/static';
 import Fastify, { type FastifyInstance, type FastifyReply, type FastifyRequest } from 'fastify';
 import {
   CooldownTracker,
+  Rotation,
   assembleTeam,
   buildPlan,
   decideRoute,
@@ -119,6 +120,8 @@ export async function buildApp(options: AppOptions): Promise<FastifyInstance> {
     }
   });
   const cooldowns = new CooldownTracker();
+  // Reparte as mensagens simples entre as IAs gratuitas, para somar os tetos por minuto.
+  const rotation = new Rotation();
 
   app.addHook('onRequest', async (request, reply) => {
     reply.header('X-Content-Type-Options', 'nosniff');
@@ -380,6 +383,8 @@ export async function buildApp(options: AppOptions): Promise<FastifyInstance> {
       available: args.plan.available,
       previous: previousAnswer ? { tier: previousAnswer.tier, createdAt: previousAnswer.createdAt } : null,
     });
+    // No nível rápido, alterna entre as gratuitas: assim nenhuma delas fica parada nem estoura o teto sozinha.
+    const plan = decision.tier === 'fast' ? { ...args.plan, fast: rotation.spread(args.plan.fast) } : args.plan;
     const allTurns = args.history.map((m) => ({ role: m.role, content: m.content }));
 
     let routeStarted = 0;
@@ -387,7 +392,7 @@ export async function buildApp(options: AppOptions): Promise<FastifyInstance> {
     try {
       const run = runRoutedChat({
         decision,
-        plan: args.plan,
+        plan,
         systemPrompt: SYSTEM_PROMPT,
         fastSystemPrompt: FAST_SYSTEM_PROMPT,
         signal: abort.signal,
