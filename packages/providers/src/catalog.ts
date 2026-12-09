@@ -1,4 +1,4 @@
-import { LOCAL_AGENT_MODELS, type ModelCatalog, type ModelOption, type ProviderId } from '@vibeforge/shared';
+import { CODEX_DEFAULT_MODEL, LOCAL_AGENT_MODELS, type ModelCatalog, type ModelOption, type ProviderId } from '@vibeforge/shared';
 
 type Fetcher = typeof fetch;
 
@@ -60,6 +60,13 @@ export async function listModels(
       case 'claude-code':
         // Agente local: os apelidos são fixos e não dependem de rede.
         return { models: LOCAL_AGENT_MODELS.map((id) => ({ id, label: id })), error: null };
+
+      case 'codex':
+        // Os modelos do plano mudam com frequência; "padrao" usa o que o próprio Codex já escolheu.
+        return {
+          models: [{ id: CODEX_DEFAULT_MODEL, label: 'Padrão do Codex (o modelo que ele já usa)' }],
+          error: null,
+        };
 
       case 'gemini': {
         const payload = await getJson(

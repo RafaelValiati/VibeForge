@@ -1,6 +1,12 @@
 import { Activity, Brain, Check, ExternalLink, KeyRound, Palette, RefreshCw, Sparkles, X, Zap } from 'lucide-react';
 import { useEffect, useRef, useState } from 'react';
-import { LOCAL_AGENT_MODELS, type ProviderId, type ProviderStatus, type SettingsSnapshot } from '@vibeforge/shared';
+import {
+  CODEX_DEFAULT_MODEL,
+  LOCAL_AGENT_MODELS,
+  type ProviderId,
+  type ProviderStatus,
+  type SettingsSnapshot,
+} from '@vibeforge/shared';
 import { api } from '../api';
 import { ModelPicker } from './ModelPicker';
 
@@ -82,12 +88,39 @@ export function SettingsDialog({ settings, onClose, onSaved }: Props) {
   );
 }
 
+/** O que muda entre um programa de assinatura e outro: textos, passos e como se escolhe o modelo. */
+const LOCAL_COPY: Record<
+  'claude-code' | 'codex',
+  { program: string; intro: string; site: string; install?: string; login: string; loginHint: string; defaultModel: string }
+> = {
+  'claude-code': {
+    program: 'Claude Code',
+    intro:
+      'Usa o Claude Code instalado neste computador, com o login que você já fez nele. Não precisa de chave de API: o uso entra na assinatura em que você entrou no programa, e o VibeForge nunca vê a sua senha nem o seu login.',
+    site: 'site da Anthropic',
+    login: 'claude login',
+    loginHint: 'e entre com a sua conta.',
+    defaultModel: 'sonnet',
+  },
+  codex: {
+    program: 'Codex',
+    intro:
+      'Usa o Codex instalado neste computador, com o login do ChatGPT que você já fez nele. Não precisa de chave de API: o uso entra no seu plano Plus ou Pro, sem cobrança por requisição, e o VibeForge nunca vê a sua senha nem o seu login. Aqui ele só lê e responde: não mexe nos seus arquivos.',
+    site: 'site da OpenAI',
+    install: 'npm install -g @openai/codex',
+    login: 'codex login',
+    loginHint: 'e escolha “Sign in with ChatGPT”. Não entre com chave de API: ela cobra por requisição.',
+    defaultModel: CODEX_DEFAULT_MODEL,
+  },
+};
+
 /**
- * Agente já instalado no computador. Não existe campo de chave aqui de propósito:
+ * Programa de assinatura já instalado no computador. Não existe campo de chave aqui de propósito:
  * quem faz login é o usuário, no próprio programa, e o VibeForge nunca vê essas credenciais.
  */
 function LocalAgentForm({ provider, onSaved }: { provider: ProviderStatus; onSaved: (s: SettingsSnapshot) => void }) {
-  const [model, setModel] = useState(provider.model ?? 'sonnet');
+  const copy = LOCAL_COPY[provider.id === 'codex' ? 'codex' : 'claude-code'];
+  const [model, setModel] = useState(provider.model ?? copy.defaultModel);
   const [busy, setBusy] = useState(false);
   const [status, setStatus] = useState<{ kind: 'ok' | 'error'; text: string } | null>(null);
   const installed = provider.local?.installed ?? false;
@@ -110,14 +143,11 @@ function LocalAgentForm({ provider, onSaved }: { provider: ProviderStatus; onSav
       className="space-y-4"
       onSubmit={(e) => {
         e.preventDefault();
-        void act(() => api.saveProvider(provider.id, { enabled: true, model, extraModels: [] }), 'Agente local conectado.');
+        void act(() => api.saveProvider(provider.id, { enabled: true, model: model.trim(), extraModels: [] }), `${provider.label}: conectado.`);
       }}
     >
       <div className="rounded-xl border border-ink-800 bg-ink-850 p-3.5 text-sm">
-        <p className="text-ink-300">
-          Usa o Claude Code instalado neste computador, com o login que você já fez nele. Não precisa de chave de API: o
-          uso entra na assinatura em que você entrou no programa, e o VibeForge nunca vê a sua senha nem o seu login.
-        </p>
+        <p className="text-ink-300">{copy.intro}</p>
       </div>
 
       <div className="flex flex-wrap items-center gap-3 text-sm">
@@ -141,15 +171,21 @@ function LocalAgentForm({ provider, onSaved }: { provider: ProviderStatus; onSav
       {!installed && (
         <ol className="list-inside list-decimal space-y-1.5 rounded-xl border border-ink-800 bg-ink-950 p-3.5 text-sm text-ink-300">
           <li>
-            Instale o Claude Code pelo{' '}
+            Instale o {copy.program} pelo{' '}
             <a href={provider.keyUrl} target="_blank" rel="noreferrer noopener" className="text-forge-400 hover:text-forge-300">
-              site da Anthropic
+              {copy.site}
             </a>
+            {copy.install ? (
+              <>
+                {' '}
+                ou, no terminal: <code className="rounded bg-ink-800 px-1.5 py-0.5 font-mono text-xs">{copy.install}</code>
+              </>
+            ) : null}
             .
           </li>
           <li>
-            No terminal, rode <code className="rounded bg-ink-800 px-1.5 py-0.5 font-mono text-xs">claude login</code> e entre
-            com a sua conta.
+            No terminal, rode <code className="rounded bg-ink-800 px-1.5 py-0.5 font-mono text-xs">{copy.login}</code>{' '}
+            {copy.loginHint}
           </li>
           <li>Volte aqui e clique em “Procurar de novo”.</li>
         </ol>
@@ -159,18 +195,28 @@ function LocalAgentForm({ provider, onSaved }: { provider: ProviderStatus; onSav
         <label htmlFor="local-model" className="mb-1.5 block text-sm font-medium">
           Modelo
         </label>
-        <select
-          id="local-model"
-          value={model}
-          onChange={(e) => setModel(e.target.value)}
-          className="w-full rounded-xl border border-ink-700 bg-ink-950 px-3 py-2.5 text-sm focus:border-forge-500/60 focus:outline-none"
-        >
-          {LOCAL_AGENT_MODELS.map((alias) => (
-            <option key={alias} value={alias}>
-              {alias}
-            </option>
-          ))}
-        </select>
+        {provider.id === 'codex' ? (
+          <input
+            id="local-model"
+            value={model}
+            onChange={(e) => setModel(e.target.value)}
+            spellCheck={false}
+            className="w-full rounded-xl border border-ink-700 bg-ink-950 px-3 py-2.5 font-mono text-sm focus:border-forge-500/60 focus:outline-none"
+          />
+        ) : (
+          <select
+            id="local-model"
+            value={model}
+            onChange={(e) => setModel(e.target.value)}
+            className="w-full rounded-xl border border-ink-700 bg-ink-950 px-3 py-2.5 text-sm focus:border-forge-500/60 focus:outline-none"
+          >
+            {LOCAL_AGENT_MODELS.map((alias) => (
+              <option key={alias} value={alias}>
+                {alias}
+              </option>
+            ))}
+          </select>
+        )}
         <p className="mt-1.5 text-xs text-ink-400">{provider.modelHint}. Vale o que o seu plano já dá direito.</p>
       </div>
 
@@ -192,7 +238,9 @@ function LocalAgentForm({ provider, onSaved }: { provider: ProviderStatus; onSav
           <button
             type="button"
             disabled={busy}
-            onClick={() => void act(() => api.saveProvider(provider.id, { enabled: false, model, extraModels: [] }), 'Agente local desativado.')}
+            onClick={() =>
+              void act(() => api.saveProvider(provider.id, { enabled: false, model: model.trim(), extraModels: [] }), `${provider.label}: desativado.`)
+            }
             className="rounded-xl border border-ink-700 px-4 py-2.5 text-sm text-ink-300 transition hover:border-ink-600 hover:text-ink-100 disabled:opacity-50"
           >
             Desativar

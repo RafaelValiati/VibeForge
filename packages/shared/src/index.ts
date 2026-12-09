@@ -1,7 +1,7 @@
 import { z } from 'zod';
 
 /** IAs que o VibeForge sabe usar: por chave de API, ou por um agente já instalado no computador. */
-export const PROVIDER_IDS = ['gemini', 'groq', 'openrouter', 'claude', 'openai', 'v0', 'claude-code'] as const;
+export const PROVIDER_IDS = ['gemini', 'groq', 'openrouter', 'claude', 'openai', 'v0', 'claude-code', 'codex'] as const;
 export type ProviderId = (typeof PROVIDER_IDS)[number];
 export const providerIdSchema = z.enum(PROVIDER_IDS);
 
@@ -93,10 +93,18 @@ export const PROVIDER_INFO: Record<ProviderId, ProviderInfo> = {
   },
   'claude-code': {
     kind: 'local',
-    label: 'Agente local',
+    label: 'Claude pela assinatura',
     keyUrl: 'https://code.claude.com/docs/en/quickstart',
-    modelHint: "Apelido do modelo: sonnet, opus ou fable",
+    modelHint: 'Apelido do modelo: sonnet, opus ou fable',
     // Não cobra por uso: quem paga é a assinatura em que você fez login no programa.
+    paid: false,
+  },
+  codex: {
+    kind: 'local',
+    label: 'GPT pela assinatura',
+    keyUrl: 'https://learn.chatgpt.com/docs/codex/cli',
+    modelHint: 'Use "padrao" para o modelo que o Codex já usa, ou o ID de um modelo do seu plano',
+    // Não cobra por uso: com login pelo ChatGPT, o uso entra no plano Plus/Pro do usuário.
     paid: false,
   },
 };
@@ -104,6 +112,29 @@ export const PROVIDER_INFO: Record<ProviderId, ProviderInfo> = {
 /** Executa o Claude Code instalado no computador, com o login que você já fez nele. */
 export const LOCAL_AGENT_ID = 'claude-code' satisfies ProviderId;
 export const LOCAL_AGENT_MODELS = ['sonnet', 'opus', 'fable'] as const;
+
+/** Programas de assinatura que rodam no computador do usuário. */
+export const LOCAL_PROVIDERS = ['claude-code', 'codex'] as const;
+export type LocalProviderId = (typeof LOCAL_PROVIDERS)[number];
+
+/** "padrao" deixa o Codex usar o modelo que já está configurado nele. */
+export const CODEX_DEFAULT_MODEL = 'padrao';
+/** IDs aceitos para o Codex: vão para a linha de comando, então nada além de letras, números, ponto e hífen. */
+export const CODEX_MODEL_PATTERN = /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/;
+
+/** Valida o modelo escolhido para um programa local. Devolve a mensagem de erro, ou null se estiver certo. */
+export function localModelProblem(provider: LocalProviderId, model: string): string | null {
+  if (provider === 'claude-code') {
+    return (LOCAL_AGENT_MODELS as readonly string[]).includes(model) ? null : `Escolha um modelo: ${LOCAL_AGENT_MODELS.join(', ')}.`;
+  }
+  return model === CODEX_DEFAULT_MODEL || CODEX_MODEL_PATTERN.test(model)
+    ? null
+    : 'Use "padrao" ou um ID de modelo só com letras, números, ponto e hífen.';
+}
+
+export function isLocalProvider(id: ProviderId): id is LocalProviderId {
+  return (LOCAL_PROVIDERS as readonly string[]).includes(id);
+}
 
 export type MessageRole = 'user' | 'assistant';
 

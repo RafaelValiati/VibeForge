@@ -168,3 +168,14 @@ describe('reservas e velocidade do Groq', () => {
     expect(reserva).toBeTruthy();
   });
 });
+
+describe('as duas assinaturas', () => {
+  it('com Claude e GPT, o Claude orquestra: é ele que sabe planejar', () => {
+    const team = assembleTeam([
+      { ...member('codex', 'padrao', false), localAgent: true },
+      { ...member('claude-code', 'sonnet', false), localAgent: true },
+      member('groq', 'llama-3.1-8b-instant', false),
+    ]);
+    expect(team.routing).toMatchObject({ smart: 'claude-code', fast: 'groq' });
+  });
+});

@@ -8,6 +8,8 @@ export interface Candidate {
   model: string;
   label: string;
   paid: boolean;
+  /** Programa de assinatura no computador. */
+  local?: boolean;
 }
 
 export interface ReadyProvider {
@@ -15,6 +17,8 @@ export interface ReadyProvider {
   model: string;
   label: string;
   paid: boolean;
+  /** Programa de assinatura no computador: lento para conversa, então nunca entra no rodízio do rápido. */
+  local?: boolean;
 }
 
 /** Ordem de tentativa para cada nível, já com os substitutos em caso de falha. */
@@ -31,17 +35,27 @@ export interface RoutingPlan {
  */
 export function buildPlan(routing: Pick<RoutingSettings, 'fast' | 'smart'> & { frontend?: ProviderId | null }, ready: ReadyProvider[]): RoutingPlan {
   const byId = new Map(ready.map((p) => [p.id, p]));
-  const as = (tier: Tier, p: ReadyProvider): Candidate => ({ tier, provider: p.id, model: p.model, label: p.label, paid: p.paid });
+  const as = (tier: Tier, p: ReadyProvider): Candidate => ({
+    tier,
+    provider: p.id,
+    model: p.model,
+    label: p.label,
+    paid: p.paid,
+    local: p.local ?? false,
+  });
 
   const frontendPrimary = routing.frontend ? byId.get(routing.frontend) : undefined;
   const smartPrimary = routing.smart ? byId.get(routing.smart) : undefined;
   const fastPrimary =
     (routing.fast ? byId.get(routing.fast) : undefined) ??
-    ready.find((p) => !p.paid && p.id !== smartPrimary?.id && p.id !== frontendPrimary?.id);
+    ready.find((p) => !p.paid && !p.local && p.id !== smartPrimary?.id && p.id !== frontendPrimary?.id);
 
   // Especialistas nunca entram como substitutos gerais.
-  const freeOthers = (exclude: (ProviderId | undefined)[]) =>
-    ready.filter((p) => !p.paid && !exclude.includes(p.id) && p.id !== frontendPrimary?.id);
+  const freeOthers = (exclude: (ProviderId | undefined)[]) => {
+    const pool = ready.filter((p) => !p.paid && !exclude.includes(p.id) && p.id !== frontendPrimary?.id);
+    // Assinatura no computador só socorre o rápido em último caso: é lenta para conversa.
+    return [...pool.filter((p) => !p.local), ...pool.filter((p) => p.local)];
+  };
 
   const fast: Candidate[] = [];
   if (fastPrimary) {
@@ -84,7 +98,7 @@ export class Rotation {
   spread(list: Candidate[]): Candidate[] {
     const slots: number[] = [];
     list.forEach((c, i) => {
-      if (!c.paid && c.tier === list[0]?.tier) slots.push(i);
+      if (!c.paid && !c.local && c.tier === list[0]?.tier) slots.push(i);
     });
     if (slots.length < 2) return list;
 

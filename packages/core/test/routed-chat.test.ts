@@ -259,3 +259,31 @@ describe('Rotation', () => {
     expect(rotation.spread(list).map((c) => c.provider)).toEqual(['claude', 'groq', 'gemini']);
   });
 });
+
+describe('assinaturas no computador', () => {
+  const ready = [
+    { id: 'claude-code' as const, model: 'sonnet', label: 'Claude', paid: false, local: true },
+    { id: 'groq' as const, model: 'llama-3.1-8b-instant', label: 'Groq', paid: false },
+    { id: 'gemini' as const, model: 'gemini-3.8-flash', label: 'Gemini', paid: false },
+    { id: 'codex' as const, model: 'padrao', label: 'GPT', paid: false, local: true },
+  ];
+
+  it('o GPT pela assinatura só socorre o rápido em último caso', () => {
+    const plan = buildPlan({ fast: 'groq', smart: 'claude-code' }, ready);
+    // Grátis primeiro; depois o GPT; o Claude, que orquestra, é o último a gastar cota com conversa.
+    expect(plan.fast.map((c) => c.provider)).toEqual(['groq', 'gemini', 'codex', 'claude-code']);
+  });
+
+  it('nunca entra no rodízio das mensagens simples', () => {
+    const plan = buildPlan({ fast: 'groq', smart: 'claude-code' }, ready);
+    const rotation = new Rotation();
+    for (let i = 0; i < 6; i += 1) {
+      expect(rotation.spread(plan.fast)[0]!.provider).not.toBe('codex');
+    }
+  });
+
+  it('sem rápido escolhido, uma assinatura não vira o rápido', () => {
+    const plan = buildPlan({ fast: null, smart: 'claude-code' }, ready);
+    expect(plan.fast[0]!.provider).toBe('groq');
+  });
+});

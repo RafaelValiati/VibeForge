@@ -52,6 +52,8 @@ let app: FastifyInstance;
 let model: MockLanguageModelV4;
 let models: Record<string, MockLanguageModelV4>;
 let localAgent: LocalAgentAdapter;
+let codexAgent: LocalAgentAdapter;
+let codexCalls: Array<{ model: string }>;
 let localCalls: Array<{ model: string; system: string; turns: number }>;
 let catalogCalls: Array<{ provider: string; apiKey: string }>;
 
@@ -62,7 +64,15 @@ beforeEach(async () => {
   model = streamingModel(['Oi! ', 'Vamos ', 'construir.']);
   models = {};
   localCalls = [];
+  codexCalls = [];
   catalogCalls = [];
+  codexAgent = {
+    detect: async () => ({ installed: true, version: 'codex-cli 0.90.0', problem: null }),
+    stream: async function* (options) {
+      codexCalls.push({ model: options.model });
+      yield 'resposta do GPT';
+    },
+  };
   localAgent = {
     detect: async () => ({ installed: true, version: '2.1.339 (Claude Code)', problem: null }),
     stream: async function* (options) {
@@ -76,6 +86,7 @@ beforeEach(async () => {
   writeFileSync(join(web, 'index.html'), '<meta name="vibeforge-token" content="__VIBEFORGE_TOKEN__"><div id="root"></div>');
   app = await buildApp({ store, secrets, token: TOKEN, port: PORT, webDist: web, modelFactory: (c) => models[c.provider] ?? model,
     localAgent,
+    codexAgent,
     retryWaitMs: () => 0,
     catalog: async (provider, apiKey) => {
       catalogCalls.push({ provider, apiKey });
@@ -663,5 +674,73 @@ describe('vários modelos por IA', () => {
     const res = await app.inject({ method: 'GET', url: '/api/settings', headers: auth });
     const gemini = res.json().providers.find((p: { id: string }) => p.id === 'gemini');
     expect(gemini.models).toEqual(['modelo-teste']);
+  });
+});
+
+describe('GPT pela assinatura (Codex)', () => {
+  const connectCodex = (model = 'padrao') =>
+    app.inject({ method: 'PUT', url: '/api/providers/codex', headers: auth, payload: { enabled: true, model } });
+
+  it('conecta sem chave de API e aparece pronto', async () => {
+    const res = await connectCodex();
+    expect(res.statusCode).toBe(200);
+    const codex = res.json().providers.find((p: { id: string }) => p.id === 'codex');
+    expect(codex).toMatchObject({ ready: true, kind: 'local', paid: false, hasKey: false });
+    expect(codex.local).toMatchObject({ installed: true });
+  });
+
+  it('aceita "padrao" e um ID de modelo, e recusa o que poderia virar comando', async () => {
+    expect((await connectCodex('padrao')).statusCode).toBe(200);
+    expect((await connectCodex('gpt-5.5')).statusCode).toBe(200);
+    const bad = await connectCodex('gpt & del *');
+    expect(bad.statusCode).toBe(400);
+  });
+
+  it('o Claude continua aceitando só os apelidos dele', async () => {
+    const res = await app.inject({
+      method: 'PUT',
+      url: '/api/providers/claude-code',
+      headers: auth,
+      payload: { enabled: true, model: 'padrao' },
+    });
+    expect(res.statusCode).toBe(400);
+  });
+
+  it('com as duas assinaturas, o Claude fica de inteligente e o GPT de reserva', async () => {
+    await connectCodex();
+    const res = await app.inject({
+      method: 'PUT',
+      url: '/api/providers/claude-code',
+      headers: auth,
+      payload: { enabled: true, model: 'sonnet' },
+    });
+    expect(res.json().routing.smart).toBe('claude-code');
+  });
+
+  it('as duas assinaturas não esperam uma pela outra', async () => {
+    let releaseClaude = () => {};
+    const claudeBlocked = new Promise<void>((resolve) => (releaseClaude = resolve));
+    localAgent.stream = async function* () {
+      await claudeBlocked;
+      yield 'claude';
+    };
+    await connectCodex();
+    await app.inject({
+      method: 'PUT',
+      url: '/api/providers/claude-code',
+      headers: auth,
+      payload: { enabled: true, model: 'sonnet' },
+    });
+    // Força cada conversa numa assinatura: o Claude no inteligente, o GPT no lugar do rápido.
+    await app.inject({ method: 'PUT', url: '/api/routing', headers: auth, payload: { fast: 'codex', smart: 'claude-code' } });
+
+    const a = (await newConversation()).id;
+    const b = (await newConversation()).id;
+    const slow = say(a, 'planeje a arquitetura completa do sistema de pagamentos', 'smart');
+    const quick = await say(b, 'oi', 'fast');
+    // O GPT respondeu enquanto o Claude ainda estava ocupado.
+    expect(textOf(quick)).toContain('resposta do GPT');
+    releaseClaude();
+    await slow;
   });
 });
